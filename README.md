@@ -1,11 +1,19 @@
-# Archiveo 12.11
+# Archiveo 12.12
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_12.11.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_12.12.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 12.12 (24/12/2026) : diagnostic des mises à jour (erreur 404)
+- **Erreur « HTTP 404 »** : l'adresse `releases/latest/download/update.json` n'existe pas tant qu'**aucune release** contenant `update.json` n'est publiée (compilation GitHub pas terminée ou en échec), ou si le dépôt est **privé**. Le message est maintenant explicite.
+- **🩺 Diagnostic** (fenêtre Mises à jour, lancé aussi automatiquement après une erreur) : interroge GitHub et dit précisément : dépôt introuvable ou privé, aucune release, release sans `update.json`, pré-version seule, compilation en cours / réussie / **échouée** (avec le lien).
+- **Dépôt toujours public** : le fichier tout automatique force la visibilité publique (un dépôt réutilisé pouvait être privé).
+- **Sonde finale** : à la fin de la publication, le fichier tout automatique vérifie que `update.json` répond vraiment (version lue au journal) et sinon le dit.
+- Case de démarrage : libellé « à chaque démarrage » (et non plus « une fois par jour »).
+- Tests : 33.
 
 ## Version 12.11 (24/12/2026) : un seul fichier, `ARCHIVEO_TOUT_AUTOMATIQUE.bat`
 - **Un double-clic fait tout** : installe Python / Git / GitHub CLI / Inno Setup si besoin, connecte votre **compte GitHub** (autorisation dans le navigateur ; ouvre la page de création de compte si la connexion échoue), crée le **dépôt** public Archiveo et y envoie le code (numéro de version augmenté seul si déjà publié), compile Archiveo et crée **l'installateur** `installateur\Archiveo_Setup_X.Y.exe` (taille et SHA-256 au journal), puis **suit la compilation GitHub** jusqu'à la release (extrait des erreurs si elle échoue).

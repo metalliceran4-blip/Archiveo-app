@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 12.11 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 12.12 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -184,6 +184,24 @@ class CheckWorker(QThread):
         try: self.done.emit(core.check_update(self.url), "")
         except Exception as e:
             log(f"Verification des mises a jour impossible : {e}", "WARNING"); self.done.emit(None, str(e))
+
+
+class DiagWorker(QThread):
+    done = Signal(list)
+
+    def __init__(self, url):
+        super().__init__(); self.url = url
+
+    def run(self):
+        try: self.done.emit(core.diagnose_update(self.url))
+        except Exception as e: log_exception("Diagnostic des mises a jour"); self.done.emit([f"Diagnostic impossible : {e}"])
+
+
+def friendly_update_error(err):
+    e = str(err or "")
+    if "404" in e: return "aucune mise à jour publiée à cette adresse (erreur 404) - voir le diagnostic"
+    if "403" in e: return "GitHub refuse temporairement la requête (limite atteinte) - réessayez plus tard"
+    return e
 
 
 class DownloadWorker(QThread):
@@ -2298,7 +2316,7 @@ class UpdateDialog(QDialog):
         lay.addWidget(label("Les mises à jour publiées sur GitHub sont proposées automatiquement au démarrage. Vous pouvez aussi indiquer l'adresse d'un autre fichier update.json (https://... ou dossier local / réseau). Archiveo télécharge le paquet, vérifie son empreinte SHA-256, sauvegarde la version actuelle puis remplace les fichiers. Votre dossier Data (documents, base, réglages) n'est jamais touché.", "muted"))
         self.url = QLineEdit(str(settings.value("update_url", "")) or core.default_update_url()); self.url.setPlaceholderText("https://github.com/VOUS/Archiveo   ou   https://monsite.fr/archiveo/update.json   ou   D:\\Partage\\Archiveo\\update.json")
         lay.addWidget(self.url)
-        self.auto = QCheckBox("Vérifier automatiquement au démarrage (une fois par jour)")
+        self.auto = QCheckBox("Vérifier automatiquement à chaque démarrage")
         self.auto.setChecked(str(settings.value("auto_update", "true")).lower() == "true"); lay.addWidget(self.auto)
         self.status = label("", "muted"); lay.addWidget(self.status)
         self.last = label("Dernier contrôle au démarrage : " + (str(settings.value("last_update_result", "")) or "aucun pour l'instant"), "muted"); lay.addWidget(self.last)
@@ -2311,7 +2329,8 @@ class UpdateDialog(QDialog):
         self.b_back = QPushButton("↩ Revenir à la version précédente"); self.b_back.setObjectName("secondary"); self.b_back.clicked.connect(self.rollback)
         self.b_back.setEnabled(bool(getattr(sys, "frozen", False)) and bool(core.list_app_backups()))
         b_close = QPushButton("Fermer"); b_close.setObjectName("secondary"); b_close.clicked.connect(self.close_save)
-        for b in (self.b_check, self.b_install, self.b_back, b_bak, b_close): r.addWidget(b)
+        b_diag = QPushButton("🩺 Diagnostic"); b_diag.setObjectName("secondary"); b_diag.clicked.connect(self.diagnose)
+        for b in (self.b_check, self.b_install, self.b_back, b_diag, b_bak, b_close): r.addWidget(b)
         lay.addLayout(r)
         if info: self.show_info(info)
 
@@ -2337,7 +2356,12 @@ class UpdateDialog(QDialog):
     def checked(self, info, err):
         self.b_check.setEnabled(True)
         if info: self.show_info(info)
-        else: self.status.setText(f"⚠ {err}")
+        else:
+            self.status.setText(f"⚠ {friendly_update_error(err)}"); self.diagnose()
+
+    def diagnose(self):
+        self.save(); self.notes.setPlainText("Diagnostic en cours..."); self.dg = DiagWorker(core.normalize_update_url(self.url.text()) or core.default_update_url())
+        self.dg.done.connect(lambda lines: self.notes.setPlainText("\n".join("• " + l for l in lines))); self.dg.start()
 
     def install(self):
         if not getattr(sys, "frozen", False):
@@ -2832,7 +2856,7 @@ class MainWindow(QMainWindow):
     def auto_checked(self, info, err):
         stamp = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
         if not info:
-            self.settings.setValue("last_update_result", f"{stamp} - vérification impossible ({err})"); self.statusBar().showMessage(f"Mises à jour : vérification impossible ({str(err)[:90]})", 9000); return
+            self.settings.setValue("last_update_result", f"{stamp} - vérification impossible ({err})"); self.statusBar().showMessage(f"Mises à jour : {friendly_update_error(err)[:110]}", 9000); return
         if not info["available"]:
             self.settings.setValue("last_update_result", f"{stamp} - à jour (version {APP_VERSION})"); self.statusBar().showMessage(f"{APP_NAME} est à jour (version {APP_VERSION}).", 6000); return
         self.settings.setValue("last_update_result", f"{stamp} - version {info['version']} disponible")

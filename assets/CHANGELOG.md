@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 12.12 (24/12/2026)
+- Mises à jour : message clair pour l'erreur 404, bouton Diagnostic (dépôt privé, aucune release, release sans update.json, compilation GitHub en cours ou échouée), dépôt forcé en public, sonde finale de update.json dans le fichier tout automatique.
 ## 12.11 (24/12/2026)
 - ARCHIVEO_TOUT_AUTOMATIQUE.bat : un seul fichier pour le compte GitHub, le dépôt, la publication, l'installateur local et le suivi de la compilation GitHub, avec journal complet (Journal_Automatique). Remplace github_setup.bat et publier.bat.
 ## 12.10 (24/12/2026)

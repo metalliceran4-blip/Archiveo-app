@@ -361,6 +361,36 @@ class TestMiseAJour(unittest.TestCase):
         retour = K.build_update_script("a", "b", "c", "1", "l", purge_new=False, action="Retour")
         self.assertNotIn('rmdir /s /q "%NEW%"', retour)              # la sauvegarde restauree est conservee
 
+    def test_diagnostic_des_mises_a_jour(self):
+        url = "https://github.com/dupont/Archiveo-app/releases/latest/download/update.json"
+        api = "https://api.github.com/repos/dupont/Archiveo-app"
+        def scenario(reponses):
+            old = K._http_json
+            K._http_json = lambda u, timeout=15: reponses.get(u, (404, None))
+            try:
+                return " | ".join(K.diagnose_update(url))
+            finally:
+                K._http_json = old
+        self.assertIn("introuvable ou PRIVÉ", scenario({}))
+        self.assertIn("PRIVÉ", scenario({api: (200, {"private": True}), api + "/releases?per_page=5": (200, []), api + "/actions/runs?per_page=1": (200, {"workflow_runs": []})}))
+        enc = {api: (200, {"private": False}), api + "/releases?per_page=5": (200, []), api + "/actions/runs?per_page=1": (200, {"workflow_runs": [{"status": "in_progress", "html_url": "https://x/run"}]})}
+        self.assertIn("en cours", scenario(enc))
+        enc[api + "/actions/runs?per_page=1"] = (200, {"workflow_runs": [{"status": "completed", "conclusion": "failure", "html_url": "https://x/run"}]})
+        r = scenario(enc)
+        self.assertIn("Aucune release publiée", r)
+        self.assertIn("ÉCHOUÉ", r)
+        sans_json = dict(enc, **{api + "/releases?per_page=5": (200, [{"tag_name": "v12.12", "draft": False, "prerelease": False, "assets": [{"name": "Archiveo_Setup_12.12.exe"}]}])})
+        self.assertIn("n'a pas de fichier update.json", scenario(sans_json))
+        ok = dict(enc, **{api + "/releases?per_page=5": (200, [{"tag_name": "v12.12", "draft": False, "prerelease": False, "assets": [{"name": "update.json"}]}])})
+        self.assertIn("contient update.json", scenario(ok))
+        old = K._http_json
+        K._http_json = lambda u, timeout=15: (0, "pas de réseau")
+        try:
+            self.assertIn("injoignable", " ".join(K.diagnose_update(url)))
+            self.assertIn("hors GitHub", " ".join(K.diagnose_update("https://monsite.fr/update.json")))
+        finally:
+            K._http_json = old
+
     def test_adresse_du_depot_acceptee(self):
         attendu = "https://github.com/dupont/Archiveo/releases/latest/download/update.json"
         for saisie in ("https://github.com/dupont/Archiveo", "github.com/dupont/Archiveo.git", "dupont/Archiveo", "https://github.com/dupont/Archiveo/releases", attendu):

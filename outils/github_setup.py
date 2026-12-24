@@ -128,6 +128,7 @@ def configurer_depot(slug, login, nom):
     """Permissions des workflows en lecture/écriture, Actions actives, page de téléchargement (GitHub Pages), description."""
     sh("gh", "api", "-X", "PUT", f"repos/{slug}/actions/permissions", "-F", "enabled=true", "-f", "allowed_actions=all", check=False)
     sh("gh", "api", "-X", "PUT", f"repos/{slug}/actions/permissions/workflow", "-f", "default_workflow_permissions=write", "-F", "can_approve_pull_request_reviews=false", check=False)
+    sh("gh", "repo", "edit", slug, "--visibility", "public", "--accept-visibility-change-consequences", check=False)     # un depot reutilise peut etre prive : les mises a jour exigent un depot public
     sh("gh", "api", "-X", "POST", f"repos/{slug}/pages", "-f", "build_type=workflow", check=False)
     sh("gh", "repo", "edit", slug, "--description", DESCRIPTION, "--homepage", f"https://{login}.github.io/{nom}/", check=False)
 

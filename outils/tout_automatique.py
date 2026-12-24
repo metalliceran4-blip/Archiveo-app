@@ -349,6 +349,13 @@ def e_suivi_github():
         J.brut("    " + "\n    ".join(out.splitlines()[-120:]) + "\n")
         raise RuntimeError(f"La compilation GitHub a échoué ({run.get('conclusion')}) : {run.get('url')}")
     ver = ETAT.get("version", gs.version())
+    url_maj = f"https://github.com/{slug}/releases/latest/download/update.json"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url_maj, headers={"User-Agent": "Archiveo-publication"}), timeout=30) as r:
+            man = json.loads(r.read().decode("utf-8-sig"))
+        info(f"Adresse des mises a jour accessible : {url_maj} (version {man.get('version')})")
+    except Exception as e:
+        raise RuntimeError(f"La release existe mais l'adresse des mises à jour ne répond pas ({e}) : {url_maj}. Le dépôt est-il public ? (Settings > Danger Zone > Change visibility)")
     info(f"Release publiee : https://github.com/{slug}/releases/tag/v{ver}")
     info(f"Installateur en ligne : https://github.com/{slug}/releases/latest/download/Archiveo_Setup_{ver}.exe")
     return f"release v{ver} publiée"

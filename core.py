@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 12.11 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 12.12 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "12.11"
+APP_VERSION = "12.12"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -1979,6 +1979,69 @@ def normalize_update_url(s):
     if m_:
         return f"https://github.com/{m_.group(1)}/{m_.group(2)}/releases/latest/download/update.json"
     return s
+
+
+def _http_json(url, timeout=15):
+    """GET JSON (API GitHub, sans identifiant). Retourne (code HTTP, objet) ; (0, message) si GitHub est injoignable."""
+    req = urllib.request.Request(url, headers={"User-Agent": f"Archiveo/{APP_VERSION}", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except Exception as e:
+        return 0, str(e)
+
+
+def diagnose_update(url):
+    """Explique en clair pourquoi la verification des mises a jour echoue (depot prive ou introuvable, aucune release, release sans update.json,
+    compilation GitHub en cours ou en echec). Retourne une liste de lignes."""
+    mm = re.match(r"https://github\.com/([^/]+)/([^/]+)/releases/", url or "")
+    if not mm:
+        return ["Adresse hors GitHub : vérifiez que le fichier update.json est bien accessible à cette adresse."]
+    slug = f"{mm.group(1)}/{mm.group(2)}"
+    api = f"https://api.github.com/repos/{slug}"
+    out = []
+    st, repo = _http_json(api)
+    if st == 0:
+        return [f"GitHub est injoignable ({repo}) : vérifiez la connexion Internet."]
+    if st == 404:
+        return [f"Le dépôt https://github.com/{slug} est introuvable ou PRIVÉ : le logiciel ne peut pas lire un dépôt privé.",
+                "Solution : GitHub > Settings > Danger Zone > Change visibility > Public (ou relancez ARCHIVEO_TOUT_AUTOMATIQUE.bat, qui le rend public)."]
+    if st == 403:
+        return ["GitHub limite temporairement les vérifications sans identifiant : réessayez dans une heure."]
+    if st != 200 or not isinstance(repo, dict):
+        return [f"Réponse inattendue de GitHub (code {st})."]
+    out.append(f"Dépôt {slug} : " + ("PRIVÉ" if repo.get("private") else "public"))
+    if repo.get("private"):
+        out.append("Un dépôt privé ne peut pas servir aux mises à jour : passez-le en Public (Settings > Danger Zone > Change visibility).")
+    st, rels = _http_json(api + "/releases?per_page=5")
+    pub = [r for r in (rels or []) if isinstance(r, dict) and not r.get("draft")] if st == 200 else []
+    if not pub:
+        out.append("Aucune release publiée : la première compilation GitHub n'est pas terminée ou a échoué (voir ci-dessous).")
+    else:
+        r0 = next((r for r in pub if not r.get("prerelease")), None)
+        if r0 is None:
+            out.append("Seules des pré-versions existent : l'adresse « latest » les ignore. Publiez une release normale.")
+        else:
+            noms = [a.get("name", "") for a in r0.get("assets", [])]
+            if "update.json" not in noms:
+                out.append(f"La release {r0.get('tag_name')} existe mais n'a pas de fichier update.json (fichiers : {', '.join(noms) or 'aucun'}) : la compilation de publication est incomplète.")
+            else:
+                out.append(f"La release {r0.get('tag_name')} contient update.json : si l'erreur persiste, réessayez dans quelques minutes (propagation GitHub).")
+    st, runs = _http_json(api + "/actions/runs?per_page=1")
+    if st == 200 and isinstance(runs, dict) and runs.get("workflow_runs"):
+        r = runs["workflow_runs"][0]
+        if r.get("status") != "completed":
+            out.append(f"Compilation GitHub en cours ({r.get('status')}) : patientez 15 à 40 minutes, puis cliquez sur « Vérifier maintenant ». Suivi : {r.get('html_url')}")
+        elif r.get("conclusion") == "success":
+            out.append("Dernière compilation GitHub : réussie.")
+        else:
+            out.append(f"La dernière compilation GitHub a ÉCHOUÉ ({r.get('conclusion')}) : {r.get('html_url')}")
+            out.append("Envoyez Journal_Automatique\\Tout_Automatique_dernier.log (créé par ARCHIVEO_TOUT_AUTOMATIQUE.bat) : il contient l'extrait de l'erreur.")
+    elif st == 200:
+        out.append("Aucune compilation GitHub n'a démarré : relancez ARCHIVEO_TOUT_AUTOMATIQUE.bat.")
+    return out
 
 
 def default_update_url():
