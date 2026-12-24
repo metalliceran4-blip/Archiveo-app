@@ -1,5 +1,8 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.0 (24/12/2026)
+- Contrôle de fiabilité de la lecture (taux d'accord par champ, écarts, CSV) ; alertes intelligentes (montant inhabituel, document manquant) ; total des valeurs sous la recherche ; import depuis le téléphone (serveur local) ; lecture exacte des factures Factur-X.
+- Interface épurée : barre latérale à 6 entrées (reste sous « Plus »), barre du haut réduite (thème et rappels dans Paramètres), tableau de bord à 3 boutons, bloc « À surveiller » masqué s'il est vide, boutons des documents regroupés, filtres secondaires repliés.
 ## 12.12 (24/12/2026)
 - Mises à jour : message clair pour l'erreur 404, bouton Diagnostic (dépôt privé, aucune release, release sans update.json, compilation GitHub en cours ou échouée), dépôt forcé en public, sonde finale de update.json dans le fichier tout automatique.
 ## 12.11 (24/12/2026)

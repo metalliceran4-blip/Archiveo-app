@@ -5,6 +5,7 @@ Lancement : python -m unittest discover -s tests -v   (exécutés aussi par GitH
 import os
 import sys
 import json
+import types
 import hashlib
 import tempfile
 import unittest
@@ -411,6 +412,75 @@ class TestMiseAJour(unittest.TestCase):
         finally:
             if existait: f.write_text(ancien, encoding="utf-8")
             else: f.unlink(missing_ok=True)
+
+
+
+
+XML_FX = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+<rsm:ExchangedDocument><ram:ID>FA-2026-0042</ram:ID><ram:IssueDateTime><udt:DateTimeString format="102">20261110</udt:DateTimeString></ram:IssueDateTime></rsm:ExchangedDocument>
+<rsm:SupplyChainTradeTransaction><ram:ApplicableHeaderTradeAgreement><ram:SellerTradeParty><ram:Name>Plomberie Durand SARL</ram:Name></ram:SellerTradeParty><ram:BuyerTradeParty><ram:Name>Claire Dupont</ram:Name></ram:BuyerTradeParty></ram:ApplicableHeaderTradeAgreement>
+<ram:ApplicableHeaderTradeSettlement><ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode><ram:SpecifiedTradeSettlementHeaderMonetarySummation><ram:GrandTotalAmount>420.00</ram:GrandTotalAmount><ram:DuePayableAmount>1234.5</ram:DuePayableAmount></ram:SpecifiedTradeSettlementHeaderMonetarySummation></ram:ApplicableHeaderTradeSettlement></rsm:SupplyChainTradeTransaction></rsm:CrossIndustryInvoice>"""
+
+
+class TestVersion13(unittest.TestCase):
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        self.db = K.Database()
+
+    def _doc(self, title, issuer, dtype, amount, dd, text="", number="", client=""):
+        self.db.conn.execute("INSERT INTO documents(title,issuer,doc_type,amount,doc_date,text,sha256,status,imported_at,number,fields_json) VALUES (?,?,?,?,?,?,?,'classé','2026-12-01T10:00:00',?,?)",
+                             (title, issuer, dtype, amount, dd, text, title + dd, number, json.dumps({"client": client})))
+        self.db.conn.commit()
+
+    def test_facturx_xml(self):
+        r = K.parse_facturx_xml(XML_FX)
+        self.assertEqual((r["number"], r["date"], r["issuer"], r["client"], r["amount"]), ("FA-2026-0042", "2026-11-10", "Plomberie Durand SARL", "Claire Dupont", "1 234,50"))
+        self.assertEqual(K.parse_facturx_xml(b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><x/>'), {})
+        self.assertEqual(K.parse_facturx_xml(b"<a/>"), {})
+        self.assertEqual(K.parse_facturx_xml(b"<a"), {})
+
+    def test_facturx_dans_un_pdf(self):
+        class Doc:
+            def embfile_names(self): return ["logo.xml", "factur-x.xml"]
+            def embfile_get(self, n): return XML_FX if n == "factur-x.xml" else b"<a/>"
+            def close(self): pass
+        old = K.fitz
+        K.fitz = types.SimpleNamespace(open=lambda p: Doc())
+        try:
+            self.assertEqual(K.facturx_fields("x.pdf")["amount"], "1 234,50")
+        finally:
+            K.fitz = old
+
+    def test_total_des_valeurs(self):
+        self.assertEqual(K.sum_amounts([{"amount": "84,60"}, {"amount": "1 234,50"}, {"amount": ""}]), (1319.1, 2))
+        self.assertEqual(K.fmt_eur(1234.5), "1 234,50")
+
+    def test_fiabilite(self):
+        self._doc("Facture EDF", "EDF SA", "Facture", "84,60", "2025-03-12", facture, number="FA-2025-004512", client="Claire Dupont")
+        self._doc("Valeur erronée", "EDF SA", "Facture", "999,99", "2025-03-12", facture)
+        rep = self.db.reliability_report()
+        self.assertEqual(rep["docs"], 2)
+        self.assertEqual(rep["fields"]["amount"]["n"], 2)
+        self.assertEqual(rep["fields"]["amount"]["ok"], 1)
+        self.assertEqual([x["field"] for x in rep["details"]], ["amount"])
+        csv_ = K.reliability_csv(rep, Path(_TMP) / "fiab.csv")
+        self.assertIn("999,99", Path(csv_).read_text(encoding="utf-8-sig"))
+
+    def test_alertes(self):
+        today = date(2026, 12, 24)
+        for mo, am in ((6, "82,10"), (7, "85,40"), (8, "79,90"), (9, "88,00"), (10, "84,20"), (11, "131,50")):
+            self._doc(f"EDF {mo}", "EDF", "Facture", am, f"2026-{mo:02d}-12")
+        for mo in (7, 8, 9, 10, 11):
+            self._doc(f"Paie {mo}", "Dupont SARL", "Fiche de paie", "2 209,80", f"2026-{mo:02d}-30")
+        al = self.db.smart_alerts(today=today)
+        genres = {(a["kind"], a["title"].split(" (")[0]) for a in al}
+        self.assertIn(("Montant inhabituel", "EDF"), genres)
+        self.assertIn(("Document manquant", "EDF"), genres)
+        self.assertNotIn(("Document manquant", "Dupont SARL"), genres)             # fiche de paie : le 30 du mois, pas encore en retard le 24
+        self.assertEqual(len(self.db.smart_alerts(today=today, ignored={a["key"] for a in al})), 0)
+        self.assertIn(("Document manquant", "Dupont SARL"), {(a["kind"], a["title"].split(" (")[0]) for a in self.db.smart_alerts(today=date(2026, 12, 31))})
 
 
 if __name__ == "__main__":

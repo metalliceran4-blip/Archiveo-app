@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 12.12 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.0 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
-import urllib.request, urllib.parse
+import urllib.request, urllib.parse, statistics
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "12.12"
+APP_VERSION = "13.0"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -1105,6 +1105,20 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
     work = fitz.open(rd["work_path"]) if rd["work_path"] else None
     doc = work or src
     info = heuristic(text, known_issuers, known_clients)
+    try:
+        fx = facturx_fields(path)
+        if fx:
+            for k_src, k_dst in (("issuer", "issuer"), ("number", "number"), ("amount", "amount")):
+                if fx.get(k_src):
+                    info[k_dst] = fx[k_src]
+            if fx.get("date"):
+                info.update(date=fx["date"], year=fx["date"][:4], month=fx["date"][5:7], date_weak=False, date_reason="Lue dans le XML Factur-X (exacte)")
+            info.update(amount_weak=False, amount_reason="Lue dans le XML Factur-X (exacte)", facturx=True)
+            if info.get("doc_type") in (None, "", "Document"):
+                info["doc_type"] = "Facture"; info["category"] = info.get("category") or "Factures"
+            log(f"Factur-X lu : {fx}")
+    except Exception:
+        log_exception("Factur-X")
     dtext = text
     try:
         if (rd["ocr"] or orig_path) and ocr_possible():
@@ -5930,3 +5944,220 @@ def make_separator_pdf(dest, copies=1):
     imgs = [make_separator_image().convert("L") for _ in range(max(1, int(copies)))]
     imgs[0].save(str(dest), "PDF", resolution=150.0, save_all=True, append_images=imgs[1:])
     return str(dest)
+
+
+# ================================================================== 13.0 : FACTUR-X, FIABILITE, ALERTES, TOTAUX
+def _xml_local(tag):
+    return str(tag).rsplit("}", 1)[-1]
+
+
+def _xml_find(el, *path):
+    cur = [el]
+    for name in path:
+        nxt = []
+        for e in cur:
+            nxt.extend(ch for ch in e if _xml_local(ch.tag) == name)
+        cur = nxt
+        if not cur:
+            return None
+    return cur[0]
+
+
+def _xml_text(el, *path):
+    n = _xml_find(el, *path) if (el is not None and path) else el
+    return (n.text or "").strip() if n is not None else ""
+
+
+def fmt_eur(x):
+    """1234.5 -> « 1 234,50 »."""
+    return f"{abs(float(x)):,.2f}".replace(",", " ").replace(".", ",") if x >= 0 else "-" + f"{abs(float(x)):,.2f}".replace(",", " ").replace(".", ",")
+
+
+def parse_facturx_xml(data):
+    """Lit un XML Factur-X / ZUGFeRD (profil CII) : {issuer, number, date, amount, client, currency} ; {} si ce n'est pas une facture CII."""
+    if not data or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+        return {}
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        return {}
+    if _xml_local(root.tag) != "CrossIndustryInvoice":
+        return {}
+    trade = _xml_find(root, "SupplyChainTradeTransaction")
+    out = {"number": _xml_text(root, "ExchangedDocument", "ID")}
+    ds = _xml_text(root, "ExchangedDocument", "IssueDateTime", "DateTimeString")
+    if re.fullmatch(r"\d{8}", ds):
+        out["date"] = f"{ds[:4]}-{ds[4:6]}-{ds[6:]}"
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", ds):
+        out["date"] = ds
+    if trade is not None:
+        agr = _xml_find(trade, "ApplicableHeaderTradeAgreement")
+        if agr is not None:
+            out["issuer"] = _xml_text(agr, "SellerTradeParty", "Name")
+            out["client"] = _xml_text(agr, "BuyerTradeParty", "Name")
+        st = _xml_find(trade, "ApplicableHeaderTradeSettlement")
+        if st is not None:
+            out["currency"] = _xml_text(st, "InvoiceCurrencyCode")
+            for nm in ("DuePayableAmount", "GrandTotalAmount"):
+                v = _xml_text(st, "SpecifiedTradeSettlementHeaderMonetarySummation", nm)
+                try:
+                    out["amount"] = fmt_eur(round(float(v), 2)) if v else ""
+                except ValueError:
+                    out["amount"] = ""
+                if out.get("amount"):
+                    break
+    return {k: v for k, v in out.items() if v}
+
+
+def facturx_fields(path):
+    """XML Factur-X / ZUGFeRD embarque dans un PDF/A-3 : lecture exacte, sans OCR. {} s'il n'y en a pas."""
+    if fitz is None:
+        return {}
+    try:
+        doc = fitz.open(str(path))
+    except Exception:
+        return {}
+    try:
+        names = list(doc.embfile_names()) if hasattr(doc, "embfile_names") else []
+        for nm in sorted(names, key=lambda n: (0 if any(k in n.lower() for k in ("factur", "zugferd", "xrechnung")) else 1, n)):
+            if not nm.lower().endswith(".xml"):
+                continue
+            try:
+                r = parse_facturx_xml(doc.embfile_get(nm))
+            except Exception:
+                continue
+            if r.get("amount") or r.get("number"):
+                return r
+    except Exception:
+        log_exception("Lecture Factur-X")
+    finally:
+        doc.close()
+    return {}
+
+
+def sum_amounts(rows):
+    """Total des valeurs d'une liste de documents : (total, nombre de documents avec valeur)."""
+    tot, n = 0.0, 0
+    for r in rows:
+        try:
+            v = _amount_float((r["amount"] if hasattr(r, "keys") else r.get("amount")) or "")
+        except Exception:
+            v = None
+        if v is not None:
+            tot += v; n += 1
+    return round(tot, 2), n
+
+
+def _norm_cmp(kind, v):
+    v = (v or "").strip()
+    if kind == "amount":
+        f = _amount_float(v)
+        return None if f is None else round(f, 2)
+    if kind == "date":
+        return v[:10]
+    return re.sub(r"[^a-z0-9]", "", fold(v))
+
+
+@_ext
+def reliability_report(self, progress=None, limit=None):
+    """Controle de fiabilite : relit le texte de chaque document classe et compare avec les valeurs deja validees. Retourne
+    {'docs', 'fields': {champ: {'n', 'ok', 'rate'}}, 'details': [{'id', 'title', 'field', 'stored', 'reread'}]}."""
+    sql = "SELECT * FROM documents WHERE status='classé' AND length(COALESCE(text,''))>40 ORDER BY id DESC" + (f" LIMIT {int(limit)}" if limit else "")
+    rows = self.conn.execute(sql).fetchall()
+    ki, kc = self.known_issuers(), self.known_clients()
+    stats = {k: {"n": 0, "ok": 0} for k in ("date", "amount", "number", "issuer", "client")}
+    details = []
+    for i, d in enumerate(rows):
+        try:
+            r = extract_fields(d["text"], ki, known_clients=kc)
+        except Exception:
+            continue
+        stored = {"date": d["doc_date"] or "", "amount": d["amount"] or "", "number": d["number"] or "", "issuer": d["issuer"] or "", "client": doc_client(d) or ""}
+        for k in stats:
+            if not stored[k]:
+                continue
+            got = r.get(k) or ""
+            if k == "date" and not got and r.get("year") and r.get("month"):
+                got = f"{r['year']}-{str(r['month']).zfill(2)}"           # periode seule (fiche de paie, releve) : on compare le mois
+            stats[k]["n"] += 1
+            if k == "date" and len(got) == 7:
+                same = stored[k][:7] == got
+            else:
+                same = _norm_cmp(k, stored[k]) == _norm_cmp(k, got) and _norm_cmp(k, got) not in (None, "")
+            if same:
+                stats[k]["ok"] += 1
+            elif len(details) < 400:
+                details.append({"id": d["id"], "title": d["title"], "field": k, "stored": stored[k], "reread": got})
+        if progress and i % 20 == 0:
+            progress(int(i * 100 / max(1, len(rows))), f"{i + 1}/{len(rows)} documents")
+    for k, s in stats.items():
+        s["rate"] = (s["ok"] / s["n"]) if s["n"] else None
+    return {"docs": len(rows), "fields": stats, "details": details}
+
+
+def reliability_csv(report, dest):
+    import csv
+    with open(dest, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["Champ", "Documents comparés", "Identiques", "Taux"])
+        for k, s in report["fields"].items():
+            w.writerow([k, s["n"], s["ok"], "" if s["rate"] is None else f"{s['rate']:.1%}".replace(".", ",")])
+        w.writerow([])
+        w.writerow(["Document", "Champ", "Valeur validée", "Relecture"])
+        for x in report["details"]:
+            w.writerow([x["title"], x["field"], x["stored"], x["reread"]])
+    return dest
+
+
+def _month_index(iso):
+    return int(iso[:4]) * 12 + int(iso[5:7]) - 1
+
+
+@_ext
+def smart_alerts(self, today=None, ignored=()):
+    """Alertes intelligentes : montant inhabituel (par rapport aux derniers documents du meme emetteur et type) et document periodique manquant.
+    Retourne [{'key','kind','title','detail','doc_id','when'}]."""
+    today = today or date.today()
+    ignored = set(ignored or ())
+    rows = self.conn.execute("SELECT id,title,issuer,doc_type,amount,doc_date FROM documents WHERE status='classé' AND issuer<>'' AND doc_date<>''").fetchall()
+    groups = {}
+    for r in rows:
+        iso = (r["doc_date"] or "")[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso):
+            continue
+        groups.setdefault((fold(r["issuer"]), r["doc_type"] or ""), []).append({"id": r["id"], "title": r["title"], "issuer": r["issuer"], "type": r["doc_type"] or "", "date": iso, "amount": _amount_float(r["amount"] or "")})
+    out = []
+    cur = today.year * 12 + today.month - 1
+    for (_, dtype), docs in groups.items():
+        if len(docs) < 4:
+            continue
+        docs.sort(key=lambda d: d["date"])
+        last = docs[-1]
+        label_ = f"{last['issuer']} ({dtype})" if dtype else last["issuer"]
+        # 1) montant inhabituel
+        if dtype != "Relevé bancaire" and last["amount"] and last["amount"] > 0 and (today - date.fromisoformat(last["date"])).days <= 120:
+            prev = [d["amount"] for d in docs[:-1][-6:] if d["amount"] and d["amount"] > 0]
+            if len(prev) >= 3:
+                med = statistics.median(prev)
+                ratio = last["amount"] / med if med else 1.0
+                if ratio >= 1.30 or ratio <= 0.60:
+                    key = f"montant|{last['issuer']}|{dtype}|{last['id']}"
+                    if key not in ignored:
+                        out.append({"key": key, "kind": "Montant inhabituel", "title": label_, "doc_id": last["id"], "when": last["date"],
+                                    "detail": f"{fmt_eur(last['amount'])} € le {last['date'][8:]}/{last['date'][5:7]}/{last['date'][:4]}, soit {ratio - 1:+.0%} par rapport à l'habitude ({fmt_eur(med)} €)".replace("+-", "-")})
+        # 2) document periodique manquant (serie mensuelle reguliere qui s'interrompt)
+        months = sorted({_month_index(d["date"]) for d in docs})
+        if len(months) >= 4:
+            recent = months[-6:]
+            steps = [b - a for a, b in zip(recent, recent[1:])]
+            if len(steps) >= 3 and sum(1 for s in steps if s == 1) / len(steps) >= 0.7:
+                lag = cur - months[-1]
+                usual_day = int(statistics.median([int(d["date"][8:10]) for d in docs[-6:]]))      # jour habituel d'arrivee dans le mois
+                if (lag >= 2 or (lag == 1 and today.day >= min(28, usual_day + 10))) and lag <= 3:
+                    exp = months[-1] + 1
+                    key = f"manquant|{last['issuer']}|{dtype}|{exp}"
+                    if key not in ignored:
+                        out.append({"key": key, "kind": "Document manquant", "title": label_, "doc_id": last["id"], "when": f"{exp // 12}-{exp % 12 + 1:02d}-01",
+                                    "detail": f"aucun document reçu pour {exp % 12 + 1:02d}/{exp // 12} (dernier : {last['date'][8:]}/{last['date'][5:7]}/{last['date'][:4]})"})
+    return sorted(out, key=lambda a: (a["kind"], a["when"]))

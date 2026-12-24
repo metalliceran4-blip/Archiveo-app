@@ -1,11 +1,28 @@
-# Archiveo 12.12
+# Archiveo 13.0
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_12.12.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.0.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.0 (24/12/2026) : fiabilité, alertes, téléphone, Factur-X, interface épurée
+**Déjà présents (non refaits) :** sauvegarde chiffrée par mot de passe, dossier justificatif en un PDF avec signets (Exporter), import par e-mail, recherche en phrases. **Non inclus :** IA locale de suggestions (effort élevé, à décider séparément).
+
+**Nouveautés**
+- **🧪 Contrôle de fiabilité de la lecture** (Plus d'outils, ou page Outils) : relit tous les documents classés et compare avec ce que vous avez validé ; taux d'accord par champ (date, valeur finale, numéro, émetteur, client), liste des écarts, export CSV. C'est la mesure à regarder sur vos vrais documents.
+- **Alertes intelligentes** dans le bloc « À surveiller » (et au démarrage) : **montant inhabituel** (±30 % par rapport aux derniers documents du même émetteur et type) et **document manquant** dans une série mensuelle régulière (tient compte du jour habituel d'arrivée : une fiche de paie du 30 n'est pas « en retard » le 24). « Ignorer » mémorise l'alerte.
+- **Total des valeurs** : sous la recherche, « Σ 1 319,10 € sur 2 documents avec valeur » pour la sélection affichée (répond à « combien d'électricité en 2025 ? » avec la recherche en phrases).
+- **📱 Importer depuis mon téléphone** : un petit serveur local, démarré à la demande, secret et limité à votre réseau Wi-Fi ; adresse (et code QR si le module `qrcode` est présent) à ouvrir sur le téléphone ; photos (plusieurs = un document à plusieurs pages) ou PDF ; arrêt à la fermeture de la fenêtre. HTTP non chiffré : réseau domestique uniquement.
+- **Factur-X / ZUGFeRD** : si le PDF contient le XML de la facture, émetteur, numéro, date et montant sont lus **exactement**, sans OCR (« Lue dans le XML Factur-X »). Peu fréquent pour les particuliers.
+
+**Interface épurée (rien n'est supprimé)**
+- **Barre latérale** : 6 entrées au lieu de 11 ; « À classer » et « À vérifier » n'apparaissent que s'il y a quelque chose à traiter ; styles, sauvegarde, journal et outils sont repliés sous « ⋯ Plus » (ils s'ouvrent seuls quand vous y allez).
+- **Barre du haut** : recherche, Scanner, Mises à jour. Le **thème** et le **rappel des échéances** sont dans ⚙ Paramètres.
+- **Tableau de bord** : 3 boutons (Scanner, Importer ▾, Plus d'outils ▾) à la place de 9 ; le bloc « À surveiller » disparaît quand il est vide ; actions regroupées dans un menu.
+- **Documents** : 4 boutons + « Plus d'actions » (les relectures, corrections, exports et réglages y sont en sous-menus) ; filtres secondaires derrière « Filtres ▾ » (affichés d'eux-mêmes quand l'un est actif).
+- 42 tests automatiques. Limites : interface Qt contrôlée avec une simulation (les pages se construisent sans erreur), serveur téléphone testé en local, pas sur un vrai téléphone ni sous Windows.
 
 ## Version 12.12 (24/12/2026) : diagnostic des mises à jour (erreur 404)
 - **Erreur « HTTP 404 »** : l'adresse `releases/latest/download/update.json` n'existe pas tant qu'**aucune release** contenant `update.json` n'est publiée (compilation GitHub pas terminée ou en échec), ou si le dépôt est **privé**. Le message est maintenant explicite.

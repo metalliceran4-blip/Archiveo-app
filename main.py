@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 12.12 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.0 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
 import scanner
+import phone
 from core import (APP_NAME, APP_VERSION, FIELDS, FIELD_COLORS, LAYOUTS, DIRS, LOG_FILE, log, log_exception, fatal_box, resource_path, safe_name)
 
 
@@ -17,7 +18,7 @@ def _crash(exc_type, exc, tb):
 sys.excepthook = _crash
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal, QRectF, QUrl, QSettings, QSize, QTimer
+    from PySide6.QtCore import Qt, QThread, Signal, QRectF, QUrl, QSettings, QSize, QTimer, QObject
     from PySide6.QtGui import QIcon, QPixmap, QImage, QPainter, QColor, QPen, QBrush, QFont, QDesktopServices, QPainterPath
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit, QComboBox,
@@ -2268,7 +2269,11 @@ class SettingsDialog(QDialog):
         self.francs.setChecked(str(settings.value("convert_francs", "true")).lower() == "true")
         self.redirect = QCheckBox("Style inconnu : me proposer d'abord mes styles connus (le plus proche en premier) avant de créer un nouveau style")
         self.redirect.setChecked(str(settings.value("redirect_unknown", "true")).lower() == "true")
-        form.addRow("Votre prénom", self.user); form.addRow("Exigence des styles", self.strict); form.addRow("Moteur OCR", self.engine); form.addRow("Précision de l'IA", self.prec); form.addRow("Mode vieux scans", self.mode)
+        self.theme_c = QComboBox(); self.theme_c.addItems(list(THEMES)); self.theme_c.setCurrentText(str(settings.value("theme", "Turquoise")))
+        self.alert_c = QComboBox()
+        for k_, v_ in (("toast", "Notification Windows"), ("window", "Fenêtre"), ("none", "Aucun")): self.alert_c.addItem(v_, k_)
+        self.alert_c.setCurrentIndex(max(0, self.alert_c.findData(str(settings.value("alerts_mode", "toast")))))
+        form.addRow("Votre prénom", self.user); form.addRow("Thème de couleurs", self.theme_c); form.addRow("Rappel des échéances au démarrage", self.alert_c); form.addRow("Exigence des styles", self.strict); form.addRow("Moteur OCR", self.engine); form.addRow("Précision de l'IA", self.prec); form.addRow("Mode vieux scans", self.mode)
         lay.addLayout(form); lay.addWidget(self.searchable); lay.addWidget(self.francs); lay.addWidget(self.redirect)
         lay.addWidget(label("Emplacement des données (base, documents, originaux, sauvegardes)", "h2"))
         self.data_lbl = label(str(core.DATA) + ("   (personnalisé)" if core.DATA_CUSTOM else "   (par défaut)"), "muted"); self.data_lbl.setWordWrap(True); self.data_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse); lay.addWidget(self.data_lbl)
@@ -2304,6 +2309,9 @@ class SettingsDialog(QDialog):
         s.setValue("scan_mode", self.mode.currentData())
         s.setValue("archive_enhanced", "true" if self.searchable.isChecked() else "false"); s.setValue("ocr_engine", self.engine.currentData()); s.setValue("ai_precision", self.prec.currentData())
         s.setValue("convert_francs", "true" if self.francs.isChecked() else "false"); s.setValue("redirect_unknown", "true" if self.redirect.isChecked() else "false")
+        s.setValue("alerts_mode", self.alert_c.currentData())
+        par = self.parent()
+        if par is not None and hasattr(par, "theme_box") and self.theme_c.currentText() != str(s.value("theme", "Turquoise")): par.theme_box.setCurrentText(self.theme_c.currentText())
         self.accept()
 
 
@@ -2393,6 +2401,70 @@ def parse_fr_date(t):
         try: return datetime.datetime.strptime(t, fmt).date().isoformat()
         except ValueError: pass
     return ""
+
+
+class PhoneBridge(QObject):
+    got = Signal(str)
+
+
+class PhoneDialog(QDialog):
+    """Recoit des photos / PDF envoyes depuis le telephone (meme reseau Wi-Fi) : serveur local, adresse secrete, arret a la fermeture."""
+    def __init__(self, parent, dest_dir):
+        super().__init__(parent); self.files = []
+        self.setWindowTitle("Envoyer un document depuis mon téléphone"); self.setMinimumWidth(560)
+        self.bridge = PhoneBridge(); self.bridge.got.connect(self.on_got)
+        self.srv = phone.PhoneServer(dest_dir, on_file=lambda p: self.bridge.got.emit(p)).start()
+        self.url_txt = self.srv.url()
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("1. Branchez le téléphone sur le même Wi-Fi que cet ordinateur.\n2. Ouvrez cette adresse dans le navigateur du téléphone (ou scannez le code) :", "step"))
+        e = QLineEdit(self.url_txt); e.setReadOnly(True); lay.addWidget(e)
+        try:
+            import qrcode
+            img = qrcode.make(self.url_txt).convert("RGB").resize((220, 220)); ql = QLabel(); ql.setPixmap(QPixmap.fromImage(pil_to_qimage(img))); lay.addWidget(ql, alignment=Qt.AlignCenter)
+        except Exception: pass
+        lay.addWidget(label("3. Prenez la photo (ou choisissez un PDF) et touchez « Envoyer » : le document arrive ici. Plusieurs photos = un seul document à plusieurs pages.", "step"))
+        lay.addWidget(label("Sécurité : l'adresse est secrète et ne fonctionne que tant que cette fenêtre est ouverte, sur votre réseau domestique uniquement. Si Windows demande d'autoriser Archiveo sur les réseaux privés, acceptez. Évitez les réseaux publics.", "muted"))
+        self.lst = QListWidget(); self.lst.setMaximumHeight(110); lay.addWidget(self.lst)
+        r = QHBoxLayout(); self.b_imp = QPushButton("Importer les documents reçus"); self.b_imp.setEnabled(False); self.b_imp.clicked.connect(self.accept)
+        b_cp = QPushButton("Copier l'adresse"); b_cp.setObjectName("secondary"); b_cp.clicked.connect(lambda: QApplication.clipboard().setText(self.url_txt))
+        b_no = QPushButton("Fermer"); b_no.setObjectName("secondary"); b_no.clicked.connect(self.reject)
+        r.addWidget(self.b_imp); r.addWidget(b_cp); r.addStretch(); r.addWidget(b_no); lay.addLayout(r)
+
+    def on_got(self, p):
+        self.files.append(p); self.lst.addItem("📄 " + Path(p).name); self.b_imp.setEnabled(True)
+
+    def done(self, r):
+        try: self.srv.stop()
+        except Exception: pass
+        super().done(r)
+
+
+class ReliabilityDialog(QDialog):
+    NAMES = {"date": "Date", "amount": "Valeur finale", "number": "Numéro", "issuer": "Émetteur", "client": "Client"}
+
+    def __init__(self, parent, report):
+        super().__init__(parent); self.report = report
+        self.setWindowTitle("Contrôle de fiabilité de la lecture"); self.setMinimumSize(760, 560)
+        lay = QVBoxLayout(self)
+        rates = [s["rate"] for s in report["fields"].values() if s["rate"] is not None]
+        lay.addWidget(label(f"{report['docs']} document(s) classé(s) relus" + (f" : accord moyen {sum(rates) / len(rates):.0%} avec les valeurs que vous avez validées." if rates else "."), "h2"))
+        lay.addWidget(label("Archiveo relit le texte de chaque document et compare avec ce que vous avez validé. Un écart signale soit une lecture à améliorer (corrigez ou « Relire un champ »), soit une ancienne valeur à vérifier.", "muted"))
+        t = QTableWidget(0, 4); t.setHorizontalHeaderLabels(["Champ", "Comparés", "Identiques", "Accord"]); t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); t.setEditTriggers(QAbstractItemView.NoEditTriggers); t.setMaximumHeight(190)
+        for k, s in report["fields"].items():
+            i = t.rowCount(); t.insertRow(i)
+            for j, v in enumerate([self.NAMES.get(k, k), s["n"], s["ok"], "" if s["rate"] is None else f"{s['rate']:.0%}"]): t.setItem(i, j, QTableWidgetItem(str(v)))
+        lay.addWidget(t)
+        lay.addWidget(label(f"Écarts à examiner ({len(report['details'])})", "h2"))
+        d = QTableWidget(0, 4); d.setHorizontalHeaderLabels(["Document", "Champ", "Valeur validée", "Relecture"]); d.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); d.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        for x in report["details"]:
+            i = d.rowCount(); d.insertRow(i)
+            for j, v in enumerate([x["title"], self.NAMES.get(x["field"], x["field"]), x["stored"], x["reread"]]): d.setItem(i, j, QTableWidgetItem(str(v)))
+        lay.addWidget(d, 1)
+        r = QHBoxLayout(); b = QPushButton("Exporter en CSV..."); b.setObjectName("secondary"); b.clicked.connect(self.export); bc = QPushButton("Fermer"); bc.clicked.connect(self.accept); r.addWidget(b); r.addStretch(); r.addWidget(bc); lay.addLayout(r)
+
+    def export(self):
+        f, _ = QFileDialog.getSaveFileName(self, "Exporter le contrôle", str(Path.home() / f"Controle_fiabilite_{datetime.date.today():%Y-%m-%d}.csv"), "CSV (*.csv)")
+        if f: core.reliability_csv(self.report, f); open_path(Path(f).parent)
 
 
 class MailWorker(QThread):
@@ -2773,24 +2845,34 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def build_sidebar(self):
-        s = QFrame(); s.setObjectName("side"); s.setFixedWidth(240)
+        s = QFrame(); s.setObjectName("side"); s.setFixedWidth(230)
         lay = QVBoxLayout(s); lay.setContentsMargins(12, 14, 12, 12)
-        logo = QLabel(); logo.setPixmap(QPixmap(resource_path("assets/icon.png")).scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        logo = QLabel(); logo.setPixmap(QPixmap(resource_path("assets/icon.png")).scaled(56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         lay.addWidget(logo, alignment=Qt.AlignCenter)
-        t = QLabel(APP_NAME); t.setStyleSheet("font-size:20px;font-weight:700;"); lay.addWidget(t, alignment=Qt.AlignCenter); lay.addSpacing(14)
+        t = QLabel(APP_NAME); t.setStyleSheet("font-size:20px;font-weight:700;"); lay.addWidget(t, alignment=Qt.AlignCenter); lay.addSpacing(10)
         self.nav = []
-        def sec(txt): lay.addSpacing(8); lay.addWidget(label(txt, "section"))
-        def btn(txt, idx, status=None):
-            b = QPushButton(txt); b.setCheckable(True); b.clicked.connect(lambda: self.goto(idx, status)); lay.addWidget(b); self.nav.append((b, idx, status)); return b
+        def sec(txt): lay.addSpacing(6); lay.addWidget(label(txt, "section"))
+        def btn(txt, idx, status=None, into=None):
+            b = QPushButton(txt); b.setCheckable(True); b.clicked.connect(lambda: self.goto(idx, status)); (into or lay).addWidget(b); self.nav.append((b, idx, status)); return b
         btn("▦  Tableau de bord", 0)
-        sec("DOCUMENTS"); btn("📁  Tous les documents", 1, ""); self.pending_btn = btn("⏳  Classement en attente", 1, "en attente")
-        self.review_btn = btn("🔎  Scans à vérifier", 1, "à vérifier")
+        sec("DOCUMENTS"); btn("📁  Tous les documents", 1, ""); self.pending_btn = btn("⏳  À classer", 1, "en attente")
+        self.review_btn = btn("🔎  À vérifier", 1, "à vérifier")
         self.views_lay = QVBoxLayout(); lay.addLayout(self.views_lay)
-        sec("INTELLIGENCE"); btn("🎯  Styles connus", 2)
-        sec("ORGANISATION"); btn("🗂  Rangements", 3); btn("🏷  Étiquettes, sujets, règles", 8); self.keep_btn = btn("⚖  Durées de conservation", 5); btn("💾  Sauvegarde", 6); btn("📜  Journal", 4)
-        sec("OUTILS"); btn("🩺  Outils et diagnostic", 7)
+        sec("ORGANISATION"); btn("🗂  Rangements", 3); btn("🏷  Étiquettes, sujets, règles", 8); self.keep_btn = btn("⚖  Conservation", 5)
+        lay.addSpacing(6)
+        self.more_btn = QPushButton(""); self.more_btn.clicked.connect(self.toggle_more); lay.addWidget(self.more_btn)
+        self.more_box = QWidget(); mb = QVBoxLayout(self.more_box); mb.setContentsMargins(10, 0, 0, 0); mb.setSpacing(4)
+        btn("🎯  Styles connus", 2, into=mb); btn("💾  Sauvegarde", 6, into=mb); btn("📜  Journal", 4, into=mb); btn("🩺  Outils et diagnostic", 7, into=mb)
+        lay.addWidget(self.more_box); self.set_more(str(self.settings.value("nav_more", "false")).lower() == "true")
         lay.addStretch(); lay.addWidget(label(f"Version {APP_VERSION}", "section"), alignment=Qt.AlignCenter)
         return s
+
+    def set_more(self, on):
+        self.more_box.setVisible(bool(on)); self.more_btn.setText("⋯  Moins" if on else "⋯  Plus (styles, sauvegarde, journal, outils)")
+        self.settings.setValue("nav_more", "true" if on else "false")
+
+    def toggle_more(self):
+        self.set_more(not self.more_box.isVisible())
 
     def build_topbar(self):
         bar = card(); l = QHBoxLayout(bar)
@@ -2799,9 +2881,10 @@ class MainWindow(QMainWindow):
         l.addWidget(self.global_search, 1)
         self.scan_btn = QPushButton("🖨 Scanner"); self.scan_btn.clicked.connect(self.scan_device); l.addWidget(self.scan_btn)
         self.update_btn = QPushButton("⬆ Mises à jour"); self.update_btn.setObjectName("secondary"); self.update_btn.clicked.connect(self.open_updates); l.addWidget(self.update_btn)
+        # theme et prenom : dans Parametres (objets conserves, non affiches)
         self.theme_box = QComboBox(); self.theme_box.addItems(list(THEMES)); self.theme_box.setCurrentText(self.settings.value("theme", "Turquoise"))
         self.theme_box.currentTextChanged.connect(self.apply_theme)
-        l.addWidget(label("Thème", "muted")); l.addWidget(self.theme_box); self.user_lbl = label(f"👤 {self.settings.value('user')}", "h2"); l.addWidget(self.user_lbl)
+        self.user_lbl = label(f"👤 {self.settings.value('user')}", "h2")
         return bar
 
     def apply_theme(self, name):
@@ -2809,6 +2892,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(make_style(self.theme)); self.refresh()
 
     def goto(self, idx, status=None):
+        if idx in (2, 4, 6, 7) and hasattr(self, "more_box") and not self.more_box.isVisible(): self.set_more(True)
         self.stack.setCurrentIndex(idx)
         if idx == 1: self.status_filter = status or ""
         for b, i, s in self.nav: b.setChecked(i == idx and (idx != 1 or s == (status or "")))
@@ -2889,29 +2973,30 @@ class MainWindow(QMainWindow):
         for key, txt in (("pending", "À classer"), ("review", "Scans à vérifier"), ("watch", "À surveiller (conservation)"), ("total", "Document(s) archivé(s)")):
             v = QVBoxLayout(); n = label("0", "kpi"); self.kpis[key] = n; v.addWidget(n); v.addWidget(label(txt, "muted")); hl.addLayout(v, 1)
         g.addWidget(head)
-        qa = card(); ql = QVBoxLayout(qa); ql.addWidget(label("Accès rapides", "h2")); row = QHBoxLayout()
-        for txt, fn in (("🖨 Scanner", self.scan_device), ("Importer des PDF", self.import_files), ("Importer + retoucher en lot", self.import_retouch), ("Importer un dossier", self.import_folder), ("✉ Enregistrer un e-mail", self.email_dialog), ("✂ Découper un lot", self.split_batch), ("🖨 Feuille intercalaire", self.print_separator),
-                        ("Scans à vérifier", lambda: self.goto(1, "à vérifier")), ("Sauvegarder", self.do_backup)):
-            b = QPushButton(txt); b.setObjectName("quick"); b.clicked.connect(fn); row.addWidget(b)
-        ql.addLayout(row); g.addWidget(qa)
-        uc = card(); ul = QVBoxLayout(uc); uh = QHBoxLayout(); uh.addWidget(label("Échéances à venir (90 jours)", "h2")); uh.addStretch()
-        uh.addWidget(label("Rappel au démarrage :", "muted")); self.alert_mode = QComboBox()
-        for k_, v_ in (("toast", "Notification Windows"), ("window", "Fenêtre"), ("none", "Aucun")): self.alert_mode.addItem(v_, k_)
-        self.alert_mode.setCurrentIndex(max(0, self.alert_mode.findData(str(self.settings.value("alerts_mode", "toast")))))
-        self.alert_mode.currentIndexChanged.connect(lambda *_: self.settings.setValue("alerts_mode", self.alert_mode.currentData())); uh.addWidget(self.alert_mode); ul.addLayout(uh)
-        self.upc_table = QTableWidget(0, 4); self.upc_table.setHorizontalHeaderLabels(["Quand", "Type", "Échéance", "Document / sujet"]); self.upc_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.upc_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.upc_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.upc_table.setMinimumHeight(150); self.upc_table.setMaximumHeight(240)
+        qa = card(); ql = QVBoxLayout(qa); row = QHBoxLayout()
+        b = QPushButton("🖨  Scanner"); b.setObjectName("quick"); b.clicked.connect(self.scan_device); row.addWidget(b)
+        def menu_btn(txt, entries):
+            bm = QPushButton(txt); bm.setObjectName("quick"); menu = QMenu(bm)
+            for lab_, fn_ in entries: menu.addAction(lab_, fn_)
+            bm.setMenu(menu); row.addWidget(bm)
+        menu_btn("⬇  Importer", (("📄  Des PDF...", self.import_files), ("📁  Un dossier...", self.import_folder), ("✨  En lot, avec retouche...", self.import_retouch),
+                                 ("📱  Depuis mon téléphone...", self.phone_capture), ("✉  Un e-mail...", self.email_dialog)))
+        menu_btn("🧰  Plus d'outils", (("✂  Découper un lot", self.split_batch), ("🖨  Feuille intercalaire", self.print_separator), ("💾  Sauvegarder maintenant", self.do_backup),
+                                       ("🧪  Contrôle de fiabilité de la lecture", self.reliability_check), ("＋  Ajouter un rappel...", self.upc_add), ("🔍  Détecter les rappels", self.upc_detect), ("📅  Exporter les échéances (.ics)", self.upc_export)))
+        row.addStretch(); ql.addLayout(row); g.addWidget(qa)
+        uc = card(); self.upc_card = uc; ul = QVBoxLayout(uc); uh = QHBoxLayout(); uh.addWidget(label("À surveiller", "h2")); uh.addStretch()
+        bm = QPushButton("Actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
+        for txt, fn in (("✔  Fait", self.upc_done), ("✖  Ignorer", self.upc_dismiss), ("⏰  Reporter 7 jours", self.upc_snooze), ("📂  Ouvrir le document", self.upc_open)): menu.addAction(txt, fn)
+        bm.setMenu(menu); uh.addWidget(bm); ul.addLayout(uh)
+        self.upc_table = QTableWidget(0, 4); self.upc_table.setHorizontalHeaderLabels(["Quand", "Type", "Détail", "Document / sujet"]); self.upc_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.upc_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.upc_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.upc_table.setMinimumHeight(110); self.upc_table.setMaximumHeight(210)
         self.upc_table.itemDoubleClicked.connect(lambda *_: self.upc_open()); ul.addWidget(self.upc_table)
-        ub = QHBoxLayout()
-        for txt, fn in (("✔ Fait", self.upc_done), ("⏰ Reporter 7 jours", self.upc_snooze), ("✖ Ignorer", self.upc_dismiss), ("📂 Ouvrir le document", self.upc_open), ("＋ Ajouter un rappel...", self.upc_add), ("🔍 Détecter les rappels", self.upc_detect), ("📅 Exporter (.ics)", self.upc_export)):
-            b = QPushButton(txt); b.setObjectName("secondary"); b.clicked.connect(fn); ub.addWidget(b)
-        ub.addStretch(); ul.addLayout(ub); self.upc_info = label("", "muted"); ul.addWidget(self.upc_info); g.addWidget(uc)
+        self.upc_info = label("", "muted"); ul.addWidget(self.upc_info); g.addWidget(uc)
         grid = QHBoxLayout()
         c1 = card(); l1 = QVBoxLayout(c1); l1.addWidget(label("Documents par rangement", "h2")); self.chart = BarChart(); l1.addWidget(self.chart)
         c2 = card(); l2 = QVBoxLayout(c2); l2.addWidget(label("Documents récents", "h2")); self.recent = QListWidget(); l2.addWidget(self.recent)
         self.recent.itemDoubleClicked.connect(lambda it: open_path(it.data(Qt.UserRole)))
-        c3 = card(); l3 = QVBoxLayout(c3); l3.addWidget(label("Ajout de documents", "h2"))
-        l3.addWidget(label("Style connu (90 %+) : lecture automatique. Style proche : confirmation. Style inconnu : l'assistant vous guide une seule fois.", "muted"))
+        c3 = card(); l3 = QVBoxLayout(c3); l3.addWidget(label("Ajouter des documents", "h2"))
         dz = DropZone(); dz.dropped.connect(self.import_dropped); dz.clicked.connect(self.import_files); l3.addWidget(dz); l3.addStretch()
         grid.addWidget(c1, 3); grid.addWidget(c2, 3); grid.addWidget(c3, 2); g.addLayout(grid, 1)
         return sc
@@ -2923,13 +3008,14 @@ class MainWindow(QMainWindow):
         self.f_cat, self.f_type, self.f_year, self.f_month = QComboBox(), QComboBox(), QComboBox(), QComboBox()
         f.addWidget(self.doc_search, 3)
         for c in (self.f_cat, self.f_type, self.f_year, self.f_month): f.addWidget(c, 1)
+        self.filters_btn = QPushButton("Filtres ▾"); self.filters_btn.setObjectName("secondary"); self.filters_btn.setCheckable(True); self.filters_btn.toggled.connect(lambda v: self.more_filters.setVisible(bool(v))); f.addWidget(self.filters_btn)
         l.addLayout(f)
         f2 = QHBoxLayout(); self.f_tag, self.f_subject, self.f_keep, self.f_view = QComboBox(), QComboBox(), QComboBox(), QComboBox()
         for c_ in (self.f_tag, self.f_subject, self.f_keep, self.f_view): f2.addWidget(c_, 1)
         for txt, fn in (("★ Enregistrer cette vue", self.save_view), ("Supprimer la vue", self.delete_view)):
             b = QPushButton(txt); b.setObjectName("secondary"); b.clicked.connect(fn); f2.addWidget(b)
-        l.addLayout(f2)
-        f3 = QHBoxLayout(); self.nl_cb = QCheckBox("🧠 Comprendre les phrases (« factures EDF 2024 supérieures à 100 € »)")
+        self.more_filters = QWidget(); self.more_filters.setLayout(f2); f2.setContentsMargins(0, 0, 0, 0); self.more_filters.setVisible(False); l.addWidget(self.more_filters)
+        f3 = QHBoxLayout(); self.nl_cb = QCheckBox("🧠 Comprendre les phrases")
         self.nl_cb.setChecked(str(self.settings.value("nl_search", "true")).lower() == "true"); self.nl_cb.toggled.connect(lambda b: (self.settings.setValue("nl_search", "true" if b else "false"), self.refresh_docs()))
         self.nl_info = label("", "muted"); f3.addWidget(self.nl_cb); f3.addWidget(self.nl_info, 1); l.addLayout(f3); self._nl_notes = []
         self.table = QTableWidget(0, 12); self.table.setHorizontalHeaderLabels(["Titre", "Rangement", "Type", "Émetteur", "N°", "Valeur", "Date du document", "Conserver jusqu'au", "Qualité OCR", "Statut", "Étiquettes", "Sujet"])
@@ -2939,22 +3025,22 @@ class MainWindow(QMainWindow):
         self._prev_timer = QTimer(self); self._prev_timer.setSingleShot(True); self._prev_timer.setInterval(120); self._prev_timer.timeout.connect(self.show_doc_preview)
         self.table.currentCellChanged.connect(lambda *_: self._prev_timer.start())
         r = QHBoxLayout()
-        for txt, fn, sec in (("Ouvrir le PDF", self.open_selected, False), ("Voir l'original", self.open_original, True), ("Retoucher...", self.retouch_selected, True), ("Classer / déplacer...", self.reclassify, True),
-                             ("Relire (OCR)", self.reprocess_selected, True), ("🎨 Appliquer un style...", self.apply_style_selected, True), ("🧠 Apprentissage...", self.open_learning, True), ("Ouvrir le dossier", self.open_folder, True)):
+        for txt, fn, sec in (("Ouvrir le PDF", self.open_selected, False), ("Classer / déplacer...", self.reclassify, True), ("Détails / étiquettes...", self.open_details, True)):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
             r.addWidget(b)
-        r.addStretch(); l.addLayout(r)
-        r2 = QHBoxLayout()
-        for txt, entries in (("📅 Relire ▾", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
-                                            ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance (dates à venir)...", self.upc_detect))),
-                             ("🧠 Corriger ▾", (("La date...", self.correct_date), ("La valeur finale...", lambda: self.correct_field("amount")), ("Le client...", lambda: self.correct_field("client")), ("Le numéro...", lambda: self.correct_field("number")), ("L'émetteur...", lambda: self.correct_field("issuer"))))):
-            bm = QPushButton(txt); bm.setObjectName("secondary"); menu = QMenu(bm)
-            for lab_, fn_ in entries: menu.addAction(lab_, fn_)
-            bm.setMenu(menu); r2.addWidget(bm)
-        for txt, fn in (("Détails / étiquettes...", self.open_details), ("Modifier en lot...", self.bulk_edit), ("Exporter la sélection...", self.export_selection), ("Exporter la liste (Excel)...", self.export_list), ("▶ Reprendre le classement en attente", self.resume_pending)):
-            b = QPushButton(txt); b.setObjectName("secondary"); b.clicked.connect(fn); r2.addWidget(b)
-        r2.addStretch(); bd = QPushButton("🗑 Supprimer le document"); bd.setObjectName("danger"); bd.clicked.connect(self.delete_documents); r2.addWidget(bd); l.addLayout(r2)
+        bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
+        for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Appliquer un style...", self.apply_style_selected),
+                          ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending)):
+            menu.addAction(lab_, fn_)
+        for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
+                                                          ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect))),
+                                 ("🧠  Corriger un champ", (("La date...", self.correct_date), ("La valeur finale...", lambda: self.correct_field("amount")), ("Le client...", lambda: self.correct_field("client")), ("Le numéro...", lambda: self.correct_field("number")), ("L'émetteur...", lambda: self.correct_field("issuer")))),
+                                 ("📤  Exporter", (("La sélection...", self.export_selection), ("La liste (Excel)...", self.export_list)))):
+            sub = menu.addMenu(title_)
+            for lab_, fn_ in entries_: sub.addAction(lab_, fn_)
+        bm.setMenu(menu); r.addWidget(bm)
+        r.addStretch(); bd = QPushButton("🗑 Supprimer"); bd.setObjectName("danger"); bd.clicked.connect(self.delete_documents); r.addWidget(bd); l.addLayout(r)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._search_timer = QTimer(self); self._search_timer.setSingleShot(True); self._search_timer.setInterval(250); self._search_timer.timeout.connect(self.refresh_docs)
         self.doc_search.textChanged.connect(lambda *_: self._search_timer.start())
@@ -3335,9 +3421,10 @@ class MainWindow(QMainWindow):
         self.welcome.setText(f"{'Bonjour' if datetime.datetime.now().hour < 18 else 'Bonsoir'}, {self.settings.value('user')} !")
         self.user_lbl.setText(f"👤 {self.settings.value('user')}")
         for k, lab in self.kpis.items(): lab.setText(str(s[k]))
-        self.pending_btn.setText(f"⏳  Classement en attente  ({s['pending']})")
-        self.review_btn.setText(f"🔎  Scans à vérifier  ({s['review']})")
-        self.keep_btn.setText("⚖  Durées de conservation" + (f"  ({s['watch']})" if s["watch"] else ""))
+        on_docs, cur = self.stack.currentIndex() == 1, getattr(self, "status_filter", "")
+        self.pending_btn.setText(f"⏳  À classer  ({s['pending']})"); self.pending_btn.setVisible(s["pending"] > 0 or (on_docs and cur == "en attente"))
+        self.review_btn.setText(f"🔎  À vérifier  ({s['review']})"); self.review_btn.setVisible(s["review"] > 0 or (on_docs and cur == "à vérifier"))
+        self.keep_btn.setText("⚖  Conservation" + (f"  ({s['watch']})" if s["watch"] else ""))
         self.chart.set_data([(r[0], r[1]) for r in s["by_cat"]], self.theme["accent"])
         try: self.refresh_upcoming()
         except Exception: log_exception("Echeances du tableau de bord")
@@ -3398,10 +3485,13 @@ class MainWindow(QMainWindow):
     def refresh_docs(self):
         t0 = time.time()
         rows = self.current_rows(); total = len(rows)
+        tot_amt, n_amt = core.sum_amounts(rows)
+        if hasattr(self, "more_filters") and any(c.currentIndex() > 0 for c in (self.f_tag, self.f_subject, self.f_keep)) and not self.more_filters.isVisible(): self.more_filters.setVisible(True); self.filters_btn.setChecked(True)
         if total > self.MAX_ROWS: rows = rows[:self.MAX_ROWS]
         tmap = self.db.tags_map(); smap = {r["id"]: r["name"] for r in self.db.subject_all()}
         note = (("Compris : " + " · ".join(self._nl_notes)) if self._nl_notes else "")
         if total > self.MAX_ROWS: note = (note + "   " if note else "") + f"⚠ {total} résultats : affichage des {self.MAX_ROWS} premiers, affinez la recherche."
+        if n_amt: note = (note + "   " if note else "") + f"Σ {core.fmt_eur(tot_amt)} € sur {n_amt} document(s) avec valeur"
         self.nl_info.setText(note)
         self.table.setUpdatesEnabled(False); self.table.blockSignals(True)
         try:
@@ -3934,21 +4024,37 @@ class MainWindow(QMainWindow):
             log_exception("Dossier surveille")
 
     # ----- échéances : rappels de documents, sujets, fin de conservation
+    ALERT_KINDS = ("Montant inhabituel", "Document manquant")
+
+    def alerts_ignored(self):
+        try: return list(json.loads(str(self.settings.value("alerts_ignored", "[]")) or "[]"))
+        except Exception: return []
+
+    def alerts_ignore(self, key):
+        lst = self.alerts_ignored()
+        if key not in lst: lst.append(key)
+        self.settings.setValue("alerts_ignored", json.dumps(lst[-500:]))
+
     def refresh_upcoming(self):
         if not hasattr(self, "upc_table"): return
-        items = self.db.upcoming_all(90); today = datetime.date.today()
+        today = datetime.date.today()
+        try: alerts = [{"when": a["when"], "kind": a["kind"], "label": a["detail"], "subject": a["title"], "ref": a["key"], "doc_id": a["doc_id"]} for a in self.db.smart_alerts(ignored=self.alerts_ignored())]
+        except Exception: log_exception("Alertes intelligentes"); alerts = []
+        items = alerts + self.db.upcoming_all(90)
+        self.upc_card.setVisible(bool(items))
         self.upc_table.setRowCount(len(items))
         for i, it in enumerate(items):
+            alert = it["kind"] in self.ALERT_KINDS
             try: dd = (datetime.date.fromisoformat(it["when"]) - today).days
             except ValueError: dd = 0
-            when = f"En retard de {-dd} j" if dd < 0 else ("Aujourd'hui" if dd == 0 else f"Dans {dd} j")
-            vals = [f"{fr_date(it['when'])}  ({when})", it["kind"], it["label"], it["subject"] or ""]
+            when = "À vérifier" if alert else (f"{fr_date(it['when'])}  (" + (f"en retard de {-dd} j" if dd < 0 else ("aujourd'hui" if dd == 0 else f"dans {dd} j")) + ")")
+            vals = [when, it["kind"], it["label"], it["subject"] or ""]
             for j, v in enumerate(vals):
                 cell = QTableWidgetItem(str(v)); cell.setData(Qt.UserRole, it)
-                if dd < 0: cell.setForeground(QBrush(QColor("#b91c1c")))
+                if dd < 0 and not alert: cell.setForeground(QBrush(QColor("#b91c1c")))
                 self.upc_table.setItem(i, j, cell)
-        late = sum(1 for it in items if it["when"] < today.isoformat())
-        self.upc_info.setText(f"{len(items)} échéance(s) dans les 90 jours" + (f", dont {late} en retard." if late else ".") if items else "Aucune échéance dans les 90 jours. « Détecter les rappels » cherche les dates d'échéance, de renouvellement ou d'expiration dans vos documents.")
+        late = sum(1 for it in items if it["kind"] not in self.ALERT_KINDS and it["when"] < today.isoformat())
+        self.upc_info.setText((f"{len(alerts)} alerte(s), " if alerts else "") + f"{len(items) - len(alerts)} échéance(s) dans les 90 jours" + (f", dont {late} en retard." if late else "."))
 
     def upc_current(self):
         r = self.upc_table.currentRow(); it = self.upc_table.item(r, 0) if r >= 0 else None
@@ -3959,7 +4065,8 @@ class MainWindow(QMainWindow):
         if not it: return
         if it["kind"] == "Rappel": self.db.reminder_done(it["ref"])
         elif it["kind"] == "Sujet": self.db.event_set_done(it["ref"], True)
-        else: QMessageBox.information(self, "Conservation", "La fin d'une durée de conservation se gère dans la page « Durées de conservation » (supprimer le document ou conserver)."); return
+        elif it["kind"] in self.ALERT_KINDS: self.alerts_ignore(it["ref"])
+        else: QMessageBox.information(self, "Conservation", "La fin d'une durée de conservation se gère dans la page « Conservation » (supprimer le document ou conserver)."); return
         self.refresh()
 
     def upc_snooze(self):
@@ -3973,6 +4080,7 @@ class MainWindow(QMainWindow):
         if not it: return
         if it["kind"] == "Rappel": self.db.reminder_dismiss(it["ref"])
         elif it["kind"] == "Sujet": self.db.event_set_done(it["ref"], True)
+        elif it["kind"] in self.ALERT_KINDS: self.alerts_ignore(it["ref"])
         else: QMessageBox.information(self, "Conservation", "Cette échéance de conservation ne peut pas être ignorée ici."); return
         self.refresh()
 
@@ -4024,6 +4132,24 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "Feuille intercalaire", "Imprimez ce PDF, puis glissez une feuille entre chaque document dans le chargeur. À la numérisation, cochez « Découper le lot en documents » (onglet « Traitement et OCR ») : Archiveo reconnaît ces feuilles et sépare les documents.")
         open_path(f)
 
+    def phone_capture(self):
+        try: dlg = PhoneDialog(self, DIRS["tmp"] / "telephone")
+        except Exception as e: log_exception("Capture depuis le telephone"); QMessageBox.warning(self, "Téléphone", f"Impossible de démarrer la réception :\n{e}"); return
+        res = dlg.exec(); files = [f for f in dlg.files if Path(f).exists()]
+        if files and (res == QDialog.Accepted or QMessageBox.question(self, "Téléphone", f"Importer les {len(files)} document(s) reçu(s) ?") == QMessageBox.Yes): self.start_scan(files)
+
+    def reliability_check(self):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            def prog(v, msg): self.statusBar().showMessage(f"Contrôle de fiabilité : {msg}", 2000); QApplication.processEvents()
+            rep = self.db.reliability_report(progress=prog)
+        except Exception as e:
+            QApplication.restoreOverrideCursor(); log_exception("Controle de fiabilite"); QMessageBox.warning(self, "Contrôle de fiabilité", str(e)); return
+        QApplication.restoreOverrideCursor(); self.statusBar().clearMessage()
+        if not rep["docs"]: QMessageBox.information(self, "Contrôle de fiabilité", "Aucun document classé avec du texte à relire pour l'instant."); return
+        log("Controle de fiabilite : " + ", ".join(f"{k}={s['ok']}/{s['n']}" for k, s in rep["fields"].items()) + f" ; {len(rep['details'])} ecart(s)")
+        ReliabilityDialog(self, rep).exec()
+
     def alerts_check(self):
         try:
             mode = str(self.settings.value("alerts_mode", "toast"))
@@ -4036,19 +4162,22 @@ class MainWindow(QMainWindow):
                 if st in cnt: cnt[st] += 1
             ev = self.db.events_due(30)
             rem = [x for x in self.db.upcoming_all(30) if x["kind"] == "Rappel"]
-            if not any(cnt.values()) and not ev and not rem: return
+            al = self.db.smart_alerts(ignored=self.alerts_ignored())
+            if not any(cnt.values()) and not ev and not rem and not al: return
             self.settings.setValue("last_alert", today)
             if mode == "toast":
                 lines = []
+                if al: lines.append(f"{len(al)} alerte(s) : " + " ; ".join(f"{a['title']} ({a['kind'].lower()})" for a in al[:2]) + (" ..." if len(al) > 2 else ""))
                 if rem: lines.append(f"{len(rem)} rappel(s) dans les 30 jours : " + " ; ".join(f"{fr_date(x['when'])} {x['label'][:40]}" for x in rem[:3]) + (" ..." if len(rem) > 3 else ""))
                 if ev: lines.append(f"{len(ev)} échéance(s) de sujets")
                 if any(cnt.values()): lines.append(f"Conservation : {cnt['Délai écoulé']} délai(s) écoulé(s), {cnt['Expire bientôt']} bientôt")
                 if self.notify("Archiveo - échéances", "\n".join(lines)): return
             parts = []
+            if al: parts.append("Alertes :\n" + "\n".join(f"• {a['title']} : {a['detail']}" for a in al[:8]))
             if rem: parts.append("Rappels (30 jours) :\n" + "\n".join(f"• {fr_date(x['when'])} : {x['label']}" for x in rem[:8]) + (f"\n• ... et {len(rem) - 8} autre(s)" if len(rem) > 8 else ""))
             if any(cnt.values()): parts.append(f"Durées de conservation :\n• {cnt['Délai écoulé']} document(s) dont le délai est écoulé\n• {cnt['Expire bientôt']} document(s) dont le délai expire dans les 6 mois")
             if ev: parts.append("Échéances de vos sujets (30 jours) :\n" + "\n".join(f"• {e['subject']} : {e['label']} le {fr_date(e['due_date'])}" for e in ev[:8]) + (f"\n• ... et {len(ev) - 8} autre(s)" if len(ev) > 8 else ""))
-            if QMessageBox.question(self, "Échéances", "\n\n".join(parts) + "\n\nAfficher le détail ?") == QMessageBox.Yes: self.goto(0 if (rem or ev) else 5)
+            if QMessageBox.question(self, "Échéances", "\n\n".join(parts) + "\n\nAfficher le détail ?") == QMessageBox.Yes: self.goto(0 if (rem or ev or al) else 5)
         except Exception:
             log_exception("Alertes d'echeances")
 
@@ -4059,7 +4188,7 @@ class MainWindow(QMainWindow):
         v0.addWidget(label(f"{APP_NAME}  -  version {APP_VERSION}", "step"))
         v0.addWidget(label(f"Compilation du {fr_date(core.BUILD_DATE)}  ·  Python {sys.version.split()[0]}  ·  PyMuPDF {getattr(core.fitz, 'VersionBind', '?') if core.fitz else 'absent'}\nDonnées : {core.data_root()}", "muted"))
         rv = QHBoxLayout(); bv = QPushButton("Historique des versions"); bv.setObjectName("secondary"); bv.clicked.connect(self.show_changelog); bc = QPushButton("Copier le numéro de version"); bc.setObjectName("secondary")
-        bc.clicked.connect(lambda: (QApplication.clipboard().setText(f"{APP_NAME} {APP_VERSION} ({core.BUILD_DATE})"), self.statusBar().showMessage("Numéro de version copié.", 3000))); rv.addWidget(bv); rv.addWidget(bc); rv.addStretch(); v0.addLayout(rv); l.addWidget(c0)
+        bc.clicked.connect(lambda: (QApplication.clipboard().setText(f"{APP_NAME} {APP_VERSION} ({core.BUILD_DATE})"), self.statusBar().showMessage("Numéro de version copié.", 3000))); bf = QPushButton("🧪 Contrôle de fiabilité de la lecture"); bf.setObjectName("secondary"); bf.clicked.connect(self.reliability_check); rv.addWidget(bv); rv.addWidget(bc); rv.addWidget(bf); rv.addStretch(); v0.addLayout(rv); l.addWidget(c0)
         c1 = card(); v = QVBoxLayout(c1); v.addWidget(label("Dossier surveillé", "h2"))
         v.addWidget(label("Déposez (ou faites enregistrer par votre scanner) des PDF dans ce dossier : Archiveo les importe et les classe tout seul, un fichier à la fois, toutes les 30 secondes quand aucune fenêtre n'est ouverte. Les fichiers ne sont ni déplacés ni supprimés.", "muted"))
         row = QHBoxLayout(); self.watch_dir = QLineEdit(str(self.settings.value("watch_dir", ""))); self.watch_dir.setPlaceholderText("Dossier à surveiller..."); row.addWidget(self.watch_dir, 1)
