@@ -1,11 +1,26 @@
-# Archiveo 13.0
+# Archiveo 13.2
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.0.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.2.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.2 (25/12/2026) : savoir si un document est déjà archivé (quatre niveaux)
+- **Identique (certain)** : même fichier (SHA-256) **ou même texte** (empreinte du contenu normalisé : casse, accents, espaces et ponctuation ignorés) : un PDF réenregistré ou retéléchargé est reconnu. À l'import, le document est **ignoré** et le résumé dit à quel document archivé il correspond.
+- **Très probable** : même émetteur et même numéro (numéros abîmés par l'OCR tolérés), ou texte et nombres à plus de 80 % communs, ou même mise en page et texte voisin. Le dialogue de rangement affiche l'avertissement avec la **raison** et un bouton « Ouvrir le document déjà archivé ».
+- **Possible** : ressemblance plus faible (à vérifier) ; jamais bloquant.
+- **Garde-fous** : montants ou numéros contradictoires = documents distincts (deux factures mensuelles d'un même émetteur ne sont pas des doublons) ; une date différente rétrograde le niveau.
+- **Onglet Doublons** (Organisation) : groupes par niveau avec la raison, meilleur scan en premier, suppression seulement sur votre demande ; **🧬 Recalculer les empreintes** calcule aussi la mise en page de la 1re page des documents déjà archivés. 2 006 documents analysés en environ 5 s.
+- Rien n'est supprimé automatiquement. Limite : deux scans différents d'une même feuille ne sont jamais « certains » (OCR et cadrage varient) ; ils sont classés « très probable » avec leurs raisons.
+- Tests : 46.
+
+## Version 13.1 (24/12/2026) : « aucune release publiée » alors que GitHub affiche une compilation réussie
+- **Cause du diagnostic trompeur** : « Dernière compilation GitHub : réussie » regardait la dernière compilation *quelconque* (les tests en lancent une aussi), pas celle de la publication. Le diagnostic cible maintenant le workflow `release.yml` : absent du dépôt, jamais démarré, en cours, en échec (avec **l'étape en échec**, ex. « Compilation (PyInstaller) »), ou terminé mais publication ignorée.
+- **Autorisation « workflow » de GitHub** : sans elle, GitHub refuse d'enregistrer ou d'exécuter les fichiers de publication. `ARCHIVEO_TOUT_AUTOMATIQUE.bat` la demande à la connexion (ou la rajoute à une connexion existante), vérifie ensuite que « Publier une version » existe dans le dépôt, et suit la compilation de ce workflow uniquement.
+- **Python de la compilation GitHub** : `build_exe.bat` acceptait seulement `py -3` (qui peut choisir une version non compatible sur l'image GitHub). Il obéit maintenant à `ARCHIVEO_PY`, que la publication fixe sur le Python 3.12 installé ; la version utilisée est écrite dans le journal GitHub.
+- Tests : 42.
 
 ## Version 13.0 (24/12/2026) : fiabilité, alertes, téléphone, Factur-X, interface épurée
 **Déjà présents (non refaits) :** sauvegarde chiffrée par mot de passe, dossier justificatif en un PDF avec signets (Exporter), import par e-mail, recherche en phrases. **Non inclus :** IA locale de suggestions (effort élevé, à décider séparément).

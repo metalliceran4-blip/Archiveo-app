@@ -1,5 +1,9 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.2 (25/12/2026)
+- Doublons à quatre niveaux (identique, très probable, possible) : fichier, contenu, numéro d'émetteur, texte et mise en page ; garde-fous sur montants et numéros ; doublons identiques ignorés à l'import avec le document correspondant indiqué ; onglet Doublons par niveau avec raisons ; recalcul des empreintes des documents déjà archivés.
+## 13.1 (24/12/2026)
+- Mises à jour : diagnostic ciblé sur le workflow de publication (absent, jamais démarré, en cours, échec avec nom de l'étape, publication ignorée) ; autorisation GitHub « workflow » demandée à la connexion ; vérification que « Publier une version » existe ; Python 3.12 imposé à la compilation GitHub (ARCHIVEO_PY).
 ## 13.0 (24/12/2026)
 - Contrôle de fiabilité de la lecture (taux d'accord par champ, écarts, CSV) ; alertes intelligentes (montant inhabituel, document manquant) ; total des valeurs sous la recherche ; import depuis le téléphone (serveur local) ; lecture exacte des factures Factur-X.
 - Interface épurée : barre latérale à 6 entrées (reste sous « Plus »), barre du haut réduite (thème et rappels dans Paramètres), tableau de bord à 3 boutons, bloc « À surveiller » masqué s'il est vide, boutons des documents regroupés, filtres secondaires repliés.

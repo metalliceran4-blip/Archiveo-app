@@ -373,10 +373,22 @@ class TestMiseAJour(unittest.TestCase):
             finally:
                 K._http_json = old
         self.assertIn("introuvable ou PRIVÉ", scenario({}))
+        wf = api + "/actions/workflows/release.yml/runs?per_page=1"
+        base_ok = {api: (200, {"private": False}), api + "/releases?per_page=5": (200, [])}
+        self.assertIn("ABSENT du dépôt", scenario(dict(base_ok, **{wf: (404, None)})))
+        self.assertIn("JAMAIS démarré", scenario(dict(base_ok, **{wf: (200, {"workflow_runs": []})})))
+        run = {"id": 5, "status": "completed", "conclusion": "failure", "html_url": "https://x/run/5"}
+        jobs = {"jobs": [{"name": "detecter", "conclusion": "success", "steps": []}, {"name": "publier", "conclusion": "failure", "steps": [{"name": "Compilation (PyInstaller)", "conclusion": "failure"}]}]}
+        r_ = scenario(dict(base_ok, **{wf: (200, {"workflow_runs": [run]}), api + "/actions/runs/5/jobs": (200, jobs)}))
+        self.assertIn("ÉCHOUÉ", r_)
+        self.assertIn("étape en échec : Compilation (PyInstaller)", r_)
+        run_ok = dict(run, conclusion="success")
+        jobs_skip = {"jobs": [{"name": "detecter", "conclusion": "success", "steps": []}, {"name": "publier", "conclusion": "skipped", "steps": []}]}
+        self.assertIn("IGNORÉE", scenario(dict(base_ok, **{wf: (200, {"workflow_runs": [run_ok]}), api + "/actions/runs/5/jobs": (200, jobs_skip)})))
         self.assertIn("PRIVÉ", scenario({api: (200, {"private": True}), api + "/releases?per_page=5": (200, []), api + "/actions/runs?per_page=1": (200, {"workflow_runs": []})}))
-        enc = {api: (200, {"private": False}), api + "/releases?per_page=5": (200, []), api + "/actions/runs?per_page=1": (200, {"workflow_runs": [{"status": "in_progress", "html_url": "https://x/run"}]})}
+        enc = {api: (200, {"private": False}), api + "/releases?per_page=5": (200, []), wf: (200, {"workflow_runs": [{"id": 9, "status": "in_progress", "html_url": "https://x/run"}]})}
         self.assertIn("en cours", scenario(enc))
-        enc[api + "/actions/runs?per_page=1"] = (200, {"workflow_runs": [{"status": "completed", "conclusion": "failure", "html_url": "https://x/run"}]})
+        enc[wf] = (200, {"workflow_runs": [{"id": 9, "status": "completed", "conclusion": "failure", "html_url": "https://x/run"}]})
         r = scenario(enc)
         self.assertIn("Aucune release publiée", r)
         self.assertIn("ÉCHOUÉ", r)
@@ -481,6 +493,66 @@ class TestVersion13(unittest.TestCase):
         self.assertNotIn(("Document manquant", "Dupont SARL"), genres)             # fiche de paie : le 30 du mois, pas encore en retard le 24
         self.assertEqual(len(self.db.smart_alerts(today=today, ignored={a["key"] for a in al})), 0)
         self.assertIn(("Document manquant", "Dupont SARL"), {(a["kind"], a["title"].split(" (")[0]) for a in self.db.smart_alerts(today=date(2026, 12, 31))})
+
+
+class TestDoublons(unittest.TestCase):
+    """13.2 : doublons a quatre niveaux (fichier, contenu, cle metier, texte), gardes-fous (numeros et montants contradictoires)."""
+    LONG = " Détail de consommation électrique et conditions générales de vente" * 6
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        self.db = K.Database()
+        self.base = facture + "\n" + self.LONG
+        self.scan = self.base.replace("12/03/2025", "l2/O3/2O25").replace("84,60", "84,6O").replace("Consommation", "Consomrnation").replace("électrique", "electrlque")
+        self.avril = self.base.replace("84,60", "91,25").replace("70,50", "76,04").replace("FA-2025-004512", "FA-2025-005231").replace("12/03/2025", "12/04/2025").replace("350 kWh", "390 kWh")
+
+    def doc(self, text, **kw):
+        return dict(sha256=kw.get("sha", ""), text=text, issuer="EDF SA", number=kw.get("number", "FA-2025-004512"), amount=kw.get("amount", "84,60"), doc_date=kw.get("date", "2025-03-12"),
+                    pages=1, fp_text=K.text_fingerprint(text), fp_page="")
+
+    def test_niveaux(self):
+        v = K.pair_verdict
+        self.assertEqual(v(self.doc(self.base, sha="a"), self.doc(self.scan, sha="a"))[0], "identique")                          # meme fichier
+        self.assertEqual(v(self.doc(self.base, sha="a"), self.doc(self.base, sha="b"))[0], "identique")                          # meme texte, fichier different
+        self.assertEqual(v(self.doc(self.base, sha="a"), self.doc(self.scan, sha="b"))[0], "tres_probable")                      # rescan : meme numero, texte voisin
+        self.assertEqual(v(self.doc(self.base, sha="a"), self.doc(self.scan, sha="b", amount="84,6O"))[0], "tres_probable")      # un chiffre mal lu
+        self.assertIsNone(v(self.doc(self.base, sha="a"), self.doc(self.avril, sha="b", number="FA-2025-005231", amount="91,25", date="2025-04-12")))   # facture du mois suivant
+        self.assertEqual(v(self.doc(self.base, sha="a"), self.doc("autre " * 80, sha="b", amount="500,00"))[0], "possible")      # meme numero, montants differents
+        self.assertEqual(v(self.doc(self.base, sha="a"), self.doc(self.scan, sha="b", number="FA-2O25-0O4512"))[0], "tres_probable")   # numero abime par l'OCR
+
+    def test_mise_en_page(self):
+        h = "0110" * 64
+        a = dict(sha256="x", text="", issuer="", number="", amount="", doc_date="", pages=2, fp_text="", fp_page=h)
+        b = dict(a, sha256="y", fp_page=h[:250] + "101010")
+        self.assertEqual(K.pair_verdict(a, b)[0], "possible")                                  # images sans texte : jamais plus que « possible »
+        self.assertIsNone(K.pair_verdict(a, dict(b, fp_page="1" * 256)))
+
+    def _ins(self, title, text, sha, number="FA-2025-004512", amount="84,60", date="2025-03-12", ocr=0.95, imported="2026-12-01T10:00:00"):
+        self.db.conn.execute("INSERT INTO documents(title,issuer,doc_type,number,amount,doc_date,text,sha256,status,imported_at,ocr_score,pages,stored_path) VALUES (?,?,?,?,?,?,?,?,'classé',?,?,1,'')",
+                             (title, "EDF SA", "Facture", number, amount, date, text, sha, imported, ocr))
+        self.db.conn.commit()
+
+    def test_groupes_et_import(self):
+        self._ins("Original", self.base, "s1")
+        self._ins("Retéléchargée", self.base, "s2", imported="2026-12-05T10:00:00")
+        self._ins("Rescan", self.scan, "s3", ocr=0.8, imported="2026-12-06T10:00:00")
+        self._ins("Avril", self.avril, "s4", number="FA-2025-005231", amount="91,25", date="2025-04-12")
+        self.assertEqual(self.db.ensure_fingerprints(), 4)
+        self.assertEqual(self.db.ensure_fingerprints(), 0)
+        gs_ = self.db.duplicate_groups()
+        self.assertEqual(len(gs_), 1)
+        self.assertEqual({d["title"] for d in gs_[0]["docs"]}, {"Original", "Retéléchargée", "Rescan"})
+        self.assertEqual(gs_[0]["docs"][0]["title"], "Original")                                 # le meilleur scan (OCR 0,95, le plus ancien) en premier
+        probe = dict(sha256="nouveau", text=self.scan, issuer="EDF SA", number="FA-2025-004512", amount="84,60", date="2025-03-12", pages=1, doc_type="Facture")
+        self.assertEqual(self.db.find_existing(probe)["level"], "identique")                      # texte deja archive tel quel
+        mai = self.base.replace("84,60", "95,00").replace("70,50", "79,17").replace("FA-2025-004512", "FA-2025-009999").replace("12/03/2025", "12/05/2025").replace("350 kWh", "410 kWh")
+        self.assertIsNone(self.db.find_existing(dict(probe, text=mai, number="FA-2025-009999", amount="95,00", date="2025-05-12")))
+        self.assertEqual(self.db.find_existing(dict(probe, sha256="s1"))["level"], "identique")   # meme fichier
+
+    def test_empreinte_du_contenu(self):
+        self.assertEqual(K.text_fingerprint(self.base), K.text_fingerprint(self.base.upper().replace(" ", "\n")))     # insensible a la casse, aux espaces et aux accents
+        self.assertEqual(K.text_fingerprint("trop court"), "")
 
 
 if __name__ == "__main__":

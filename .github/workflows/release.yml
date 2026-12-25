@@ -60,6 +60,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
+      ARCHIVEO_PY: python
       VERSION: ${{ needs.detecter.outputs.version }}
       PFX_B64: ${{ secrets.CODE_SIGN_PFX_BASE64 }}
       PFX_PASS: ${{ secrets.CODE_SIGN_PASSWORD }}
@@ -70,6 +71,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Version de Python utilisée
+        shell: cmd
+        run: |
+          python --version
+          where python
+          py -0p || echo launcher py : aucune installation enregistree
 
       - name: Adresse des mises à jour (intégrée au logiciel compilé)
         shell: pwsh

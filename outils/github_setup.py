@@ -75,11 +75,23 @@ def ensure_tool(nom):
         raise SystemExit(f"{nom} n'a pas pu être installé automatiquement.\nInstallez-le : winget install --id {WINGET[nom]} -e   puis relancez ARCHIVEO_TOUT_AUTOMATIQUE.bat")
 
 
+def token_scopes():
+    """(connecte ?, autorisations du jeton) d'apres « gh auth status »."""
+    r = subprocess.run(["gh", "auth", "status"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    txt = (r.stdout or "") + "\n" + (r.stderr or "")
+    mm = re.search(r"Token scopes:\s*(.+)", txt)
+    return r.returncode == 0, (mm.group(1) if mm else "")
+
+
 def ensure_login():
-    code, _ = sh("gh", "auth", "status", check=False)
-    if code != 0:
+    """Connexion a GitHub avec l'autorisation « workflow » (indispensable pour envoyer .github/workflows : sans elle GitHub refuse l'envoi ou n'execute rien)."""
+    ok, scopes = token_scopes()
+    if not ok:
         print("\nConnexion à GitHub : un code va s'afficher. Appuyez sur Entrée, puis saisissez ce code dans la page qui s'ouvre et autorisez.\n")
-        sh("gh", "auth", "login", "-h", "github.com", "-p", "https", "-w", "--skip-ssh-key", interactif=True)
+        sh("gh", "auth", "login", "-h", "github.com", "-p", "https", "-w", "--skip-ssh-key", "-s", "workflow", interactif=True)
+    elif scopes and "workflow" not in scopes:
+        print("\nLa connexion GitHub existante n'a pas l'autorisation « workflow » (nécessaire à la publication automatique) : une nouvelle autorisation est demandée.\n")
+        sh("gh", "auth", "refresh", "-h", "github.com", "-s", "workflow", interactif=True)
     sh("gh", "auth", "setup-git", check=False)
 
 

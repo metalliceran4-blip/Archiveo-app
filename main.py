@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.0 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.2 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -1781,7 +1781,9 @@ class ValidateDialog(QDialog):
             b_rs.clicked.connect(lambda: (setattr(self, "rescan_settings", q["rescan"]), self.done(self.RESCAN))); lay.addWidget(b_rs)
         nd = a.get("near_dup")
         if nd:
-            r_ = nd["row"]; nl_ = label(f"⚠ Ce document ressemble à « {r_['title']} » déjà archivé ({nd['sim']:.0%} de texte commun, importé le {(r_['imported_at'] or '')[:10]}). S'il s'agit du même document, choisissez « Ignorer » ; sinon classez-le normalement.", "warn"); nl_.setWordWrap(True); lay.addWidget(nl_)
+            r_ = nd["row"]; why_ = " ; ".join(nd.get("reasons") or []) or "ressemblance du texte"; head_ = "⚠ Ce document est très probablement déjà archivé" if nd.get("level") == "tres_probable" else "ℹ Ce document ressemble à un document déjà archivé"
+            nl_ = label(f"{head_} : « {r_['title']} » (importé le {(r_['imported_at'] or '')[:10]}). Raison : {why_}. S'il s'agit du même document, choisissez « Ignorer » ; sinon classez-le normalement.", "warn"); nl_.setWordWrap(True); lay.addWidget(nl_)
+            b_nd = QPushButton("👁 Ouvrir le document déjà archivé"); b_nd.setObjectName("secondary"); b_nd.clicked.connect(lambda: open_path(r_["stored_path"])); lay.addWidget(b_nd)
         form = QFormLayout()
         self.title = QLineEdit(a["title"]); self.category = QComboBox(); self.category.addItems(db.categories()); self.category.setCurrentText(a["category"])
         b_new = QPushButton("+"); b_new.setObjectName("secondary"); b_new.setFixedWidth(34); b_new.clicked.connect(self.new_cat)
@@ -3726,10 +3728,10 @@ class MainWindow(QMainWindow):
         self.st_chart = BarChart(); tl.addWidget(self.st_chart)
         self.st_table = QTableWidget(0, 4); self.st_table.setHorizontalHeaderLabels(["Émetteur", "Année", "Documents", "Total"]); self.st_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); self.st_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         tl.addWidget(self.st_table, 1); btns(tl, (("⟳ Actualiser", self.refresh_stats, True),)); self.org_tabs.addTab(t, "Montants")
-        t = QWidget(); tl = QVBoxLayout(t); tl.addWidget(label("Documents probablement en double (même émetteur et même valeur et même date, ou même émetteur et même numéro). Sélectionnez ceux à supprimer.", "muted"))
+        t = QWidget(); tl = QVBoxLayout(t); tl.addWidget(label("Documents en double, par niveau : identique (même fichier ou même texte), très probable (même numéro, texte et nombres communs, même mise en page), possible (à vérifier). Rien n'est supprimé sans votre accord.", "muted"))
         self.dup_table = QTableWidget(0, 7); self.dup_table.setHorizontalHeaderLabels(["Groupe", "Titre", "Émetteur", "Date", "Valeur", "Importé le", "Fichier"]); self.dup_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.dup_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.dup_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.dup_table.setSelectionMode(QAbstractItemView.ExtendedSelection); tl.addWidget(self.dup_table, 1)
-        btns(tl, (("🔎 Rechercher les doublons et quasi-doublons", self.refresh_dups, False), ("Sélectionner tous sauf le premier de chaque groupe", self.dup_select_newer, True), ("🗑 Supprimer la sélection", self.dup_delete, True))); self.dup_info = label("", "muted"); tl.addWidget(self.dup_info); self.org_tabs.addTab(t, "Doublons")
+        btns(tl, (("🔎 Rechercher les doublons", self.refresh_dups, False), ("🧬 Recalculer les empreintes", self.recalc_fp, False), ("Sélectionner tous sauf le premier de chaque groupe", self.dup_select_newer, True), ("🗑 Supprimer la sélection", self.dup_delete, True))); self.dup_info = label("", "muted"); tl.addWidget(self.dup_info); self.org_tabs.addTab(t, "Doublons")
         t = QWidget(); tl = QVBoxLayout(t); tl.addWidget(label("Journal des actions : imports, déplacements, retouches, modifications, exports, restaurations.", "muted"))
         self.org_log = QTableWidget(0, 4); self.org_log.setHorizontalHeaderLabels(["Date", "Action", "Document", "Détail"]); self.org_log.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); self.org_log.setEditTriggers(QAbstractItemView.NoEditTriggers)
         tl.addWidget(self.org_log, 1); btns(tl, (("⟳ Actualiser", self.refresh_org, True),)); self.org_tabs.addTab(t, "Historique")
@@ -3828,17 +3830,27 @@ class MainWindow(QMainWindow):
 
     def refresh_dups(self):
         if not hasattr(self, "dup_table"): return
-        self.dup_table.setRowCount(0); groups = self.db.find_duplicates(); near = self.db.near_duplicates()
-        def add_rows(gi, label_, rows):
-            for r in rows:
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: groups = self.db.duplicate_groups()
+        except Exception as e: log_exception("Recherche des doublons"); groups = []; QMessageBox.warning(self, "Doublons", str(e))
+        finally: QApplication.restoreOverrideCursor()
+        self.dup_table.setRowCount(0)
+        for gi, g in enumerate(groups, 1):
+            lab = f"#{gi}  {core.LEVEL_LABELS[g['level']]}" + (f" : {g['reasons'][0]}" if g["reasons"] else "")
+            for r in g["docs"]:
                 i = self.dup_table.rowCount(); self.dup_table.insertRow(i)
-                for j, v in enumerate([label_, r["title"], r["issuer"], r["doc_date"], r["amount"], (r["imported_at"] or "")[:16].replace("T", " "), Path(r["stored_path"] or "").name]):
+                for j, v in enumerate([lab, r["title"], r["issuer"], r["doc_date"], r["amount"], (r["imported_at"] or "")[:16].replace("T", " "), Path(r["stored_path"] or "").name]):
                     it = QTableWidgetItem(str(v or "")); it.setData(Qt.UserRole, r["id"]); self.dup_table.setItem(i, j, it)
-        for gi, g in enumerate(groups, 1): add_rows(gi, f"#{gi}", g)
-        for k, g in enumerate(near, len(groups) + 1):
-            best_first = sorted(g["docs"], key=lambda r: (-(r["ocr_score"] or 0.0), r["imported_at"] or ""))      # le meilleur scan en premier : il est conservé
-            add_rows(k, f"#{k} ≈{g['sim'] * 100:.0f} %", best_first)
-        self.dup_info.setText((f"{len(groups)} groupe(s) de doublons probables" + (f" et {len(near)} quasi-doublon(s) (même contenu numérisé deux fois, qualités différentes)." if near else ".")) if (groups or near) else "Aucun doublon probable.")
+        n = {k: sum(1 for g in groups if g["level"] == k) for k in core.LEVELS}
+        self.dup_info.setText((f"{n['identique']} groupe(s) identique(s), {n['tres_probable']} très probable(s), {n['possible']} possible(s). Le premier de chaque groupe (le meilleur scan) est conservé par « Sélectionner tous sauf le premier ». Vérifiez les « possibles » avant de supprimer.") if groups else "Aucun doublon trouvé.")
+
+    def recalc_fp(self):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            def prog(v, msg): self.statusBar().showMessage(f"Empreintes : {msg}", 2000); QApplication.processEvents()
+            n = self.db.ensure_fingerprints(with_pages=True, progress=prog)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Empreintes"); QMessageBox.warning(self, "Doublons", str(e)); return
+        QApplication.restoreOverrideCursor(); self.statusBar().showMessage(f"Empreintes calculées pour {n} document(s).", 5000); self.refresh_dups()
 
     def dup_select_newer(self):
         seen, self_ids = set(), []
@@ -4702,9 +4714,13 @@ class MainWindow(QMainWindow):
     def scan_done(self, results):
         self.progress.setVisible(False); self.statusBar().clearMessage()
         valid = [a for a in results if "error" not in a]; err = len(results) - len(valid); ok = later = review = skipped = dup = known = reinforced = 0
-        self.new_styles = 0; rescan = None
+        self.new_styles = 0; rescan = None; dup_notes = []
         for i, a in enumerate(valid, 1):
             if self.db.exists(a["sha256"]): dup += 1; continue
+            try: ex = self.db.find_existing(a)
+            except Exception: log_exception("Recherche de doublon"); ex = None
+            if ex and ex["level"] == "identique":
+                dup += 1; dup_notes.append(f"{a['original_name']}  =  « {ex['row']['title']} »  ({ex['reasons'][0]})"); log(f"Doublon ignore : {a['original_name']} = {ex['row']['title']} ({ex['reasons'][0]})"); continue
             if self.new_styles:
                 try: a = core.analyze_pdf(a["path"], self.db.templates(), known_issuers=self.db.known_issuers())
                 except Exception: log_exception("Re-analyse")
@@ -4716,9 +4732,11 @@ class MainWindow(QMainWindow):
                 continue
             try:
                 if a.get("ocr") and core.np is not None: a["scan_quality"] = scanner.pdf_scan_quality(a.get("original_path") or a["path"])
-                a["near_dup"] = self.db.near_duplicate_of(a.get("text", ""), a.get("issuer", ""), a.get("doc_type", ""))
-            except Exception: log_exception("Qualite du scan / quasi-doublon")
+            except Exception: log_exception("Qualite du scan")
             while True:
+                try:
+                    ex2 = self.db.find_existing(a); a["near_dup"] = ex2 if ex2 and ex2["level"] != "identique" else None
+                except Exception: log_exception("Recherche de doublon"); a["near_dup"] = None
                 dlg = ValidateDialog(self, self.db, a, i, len(valid)); res = dlg.exec()
                 if res == ValidateDialog.RESCAN: rescan = dlg.rescan_settings; break
                 if res != ValidateDialog.RETOUCH: break
@@ -4767,7 +4785,7 @@ class MainWindow(QMainWindow):
                 else: self.db.insert_document(a, dlg.values(), "en attente"); later += 1
             else: skipped += 1
         log(f"Import termine : classes={ok} attente={later} a_verifier={review} ignores={skipped} doublons={dup} erreurs={err} styles_connus={known} nouveaux_styles={self.new_styles} styles_renforces={reinforced}")
-        QMessageBox.information(self, "Import terminé", f"Classés : {ok}\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else ""))
+        QMessageBox.information(self, "Import terminé", f"Classés : {ok}\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else "") + (("\n\nDoublons ignorés (déjà archivés) :\n" + "\n".join(dup_notes[:6]) + ("\n..." if len(dup_notes) > 6 else "")) if dup_notes else ""))
         core.READ_CACHE.clear()
         self.refresh()
         if rescan: self.scan_device(preset=rescan)

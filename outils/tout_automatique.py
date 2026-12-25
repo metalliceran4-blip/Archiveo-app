@@ -230,11 +230,12 @@ def e_outils():
 
 
 def e_compte():
-    code, _ = gs.sh("gh", "auth", "status", check=False)
-    if code == 0:
-        info("Deja connecte a GitHub.")
+    ok_, scopes = gs.token_scopes()
+    info(f"Connexion GitHub existante : {'oui' if ok_ else 'non'} ; autorisations : {scopes or 'inconnues'}")
+    if ok_ and (not scopes or "workflow" in scopes):
+        info("Deja connecte a GitHub (autorisation workflow presente).")
     else:
-        info("Connexion a GitHub : un code va s'afficher ; appuyez sur Entree, saisissez le code dans la page qui s'ouvre et autorisez.")
+        info("Connexion a GitHub : un code va s'afficher ; appuyez sur Entree, saisissez le code dans la page qui s'ouvre et autorisez (autorisation « workflow » incluse).")
         info("Pas encore de compte GitHub ? La page de connexion propose « Create an account » (gratuit).")
         try:
             gs.ensure_login()
@@ -254,7 +255,10 @@ def e_compte():
 
 def e_depot():
     if gs.has_git_repo() and gs.remote_url():
-        slug, ver, envoye = gs.envoyer()
+        try: slug, ver, envoye = gs.envoyer()
+        except SystemExit as e:
+            if "workflow" in str(e).lower(): raise RuntimeError("GitHub refuse l'envoi des fichiers de publication (autorisation « workflow » manquante). Relancez ce fichier : l'autorisation sera demandée.")
+            raise
         ETAT["envoye"] = envoye
         detail = f"{slug} (version {ver}, " + ("envoyée" if envoye else "déjà publiée") + ")"
     else:
@@ -263,6 +267,9 @@ def e_depot():
         detail = f"{slug} créé et envoyé"
     ETAT["sha"] = gs.sh("git", "rev-parse", "HEAD")
     ETAT["slug"] = slug
+    code, wfl = gs.sh("gh", "workflow", "list", "--repo", slug, check=False)
+    if code == 0 and "Publier une version" not in wfl:
+        raise RuntimeError("Le workflow « Publier une version » est absent du dépôt GitHub (fichier .github/workflows/release.yml non reçu) : l'autorisation « workflow » manquait probablement. Relancez ce fichier : elle sera demandée.")
     ETAT["version"] = gs.version()
     info(f"Depot : https://github.com/{slug}")
     info(f"Telechargements : https://github.com/{slug}/releases")
@@ -300,7 +307,7 @@ def e_installateur():
 
 def dernier_run(slug, sha=None):
     """Compilation GitHub du dernier envoi (meme empreinte de commit) ; a defaut, la plus recente."""
-    code, out = gs.sh("gh", "run", "list", "--repo", slug, "--limit", "10", "--json", "databaseId,status,conclusion,url,displayTitle,headBranch,headSha", check=False)
+    code, out = gs.sh("gh", "run", "list", "--repo", slug, "--workflow", "release.yml", "--limit", "10", "--json", "databaseId,status,conclusion,url,displayTitle,headBranch,headSha", check=False)
     if code != 0 or not out:
         return None
     try:

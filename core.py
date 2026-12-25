@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.0 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.2 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
-import urllib.request, urllib.parse, statistics
+import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.0"
+APP_VERSION = "13.2"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -1405,7 +1405,7 @@ class Database:
             title TEXT, category TEXT, doc_type TEXT, issuer TEXT, number TEXT, amount TEXT, doc_date TEXT, year TEXT, month TEXT, pages INTEGER,
             text TEXT, ocr INTEGER, template_id INTEGER, template_score REAL, fields_json TEXT, status TEXT, imported_at TEXT)""")
         for col in ("rule_id TEXT", "keep_until TEXT", "keep_mode TEXT", "event_date TEXT", "keep_note TEXT",
-                    "ocr_score REAL", "ocr_path TEXT", "scan_info TEXT", "original_path TEXT", "rule_manual INTEGER", "keep_manual INTEGER"):
+                    "ocr_score REAL", "ocr_path TEXT", "scan_info TEXT", "original_path TEXT", "rule_manual INTEGER", "keep_manual INTEGER", "fp_text TEXT", "fp_page TEXT"):
             try:
                 c.execute(f"ALTER TABLE documents ADD COLUMN {col}")
             except sqlite3.OperationalError:
@@ -1581,6 +1581,10 @@ class Database:
             self.last_id = self.conn.execute("SELECT id FROM documents WHERE sha256=?", (a["sha256"],)).fetchone()[0]
         except Exception:
             self.last_id = None
+        try:
+            self.conn.execute("UPDATE documents SET fp_text=?, fp_page=? WHERE id=?", (text_fingerprint(a.get("text", "")), a.get("page_hash") or "", self.last_id)); self.conn.commit()
+        except Exception:
+            log_exception("Empreintes du document")
         return dest
 
     def update_ocr(self, doc_id, text, score, scan_info, ocr_path=""):
@@ -2043,18 +2047,31 @@ def diagnose_update(url):
                 out.append(f"La release {r0.get('tag_name')} existe mais n'a pas de fichier update.json (fichiers : {', '.join(noms) or 'aucun'}) : la compilation de publication est incomplète.")
             else:
                 out.append(f"La release {r0.get('tag_name')} contient update.json : si l'erreur persiste, réessayez dans quelques minutes (propagation GitHub).")
-    st, runs = _http_json(api + "/actions/runs?per_page=1")
-    if st == 200 and isinstance(runs, dict) and runs.get("workflow_runs"):
-        r = runs["workflow_runs"][0]
+    # compilation de publication : le workflow « release.yml » (et non la derniere compilation quelconque : les tests en lancent une autre)
+    st, wf = _http_json(api + "/actions/workflows/release.yml/runs?per_page=1")
+    if st == 404:
+        out.append("Le workflow de publication (.github/workflows/release.yml) est ABSENT du dépôt : il n'a pas été envoyé (souvent : la connexion GitHub n'a pas l'autorisation « workflow »). Relancez ARCHIVEO_TOUT_AUTOMATIQUE.bat, qui la demande.")
+    elif st == 200 and isinstance(wf, dict) and not wf.get("workflow_runs"):
+        out.append("Le workflow de publication n'a JAMAIS démarré : vérifiez GitHub > onglet Actions (activer les workflows) ou relancez ARCHIVEO_TOUT_AUTOMATIQUE.bat.")
+    elif st == 200 and isinstance(wf, dict):
+        r = wf["workflow_runs"][0]
+        url_run = r.get("html_url")
         if r.get("status") != "completed":
-            out.append(f"Compilation GitHub en cours ({r.get('status')}) : patientez 15 à 40 minutes, puis cliquez sur « Vérifier maintenant ». Suivi : {r.get('html_url')}")
-        elif r.get("conclusion") == "success":
-            out.append("Dernière compilation GitHub : réussie.")
+            out.append(f"Compilation de publication en cours ({r.get('status')}) : patientez 15 à 40 minutes, puis cliquez sur « Vérifier maintenant ». Suivi : {url_run}")
         else:
-            out.append(f"La dernière compilation GitHub a ÉCHOUÉ ({r.get('conclusion')}) : {r.get('html_url')}")
-            out.append("Envoyez Journal_Automatique\\Tout_Automatique_dernier.log (créé par ARCHIVEO_TOUT_AUTOMATIQUE.bat) : il contient l'extrait de l'erreur.")
-    elif st == 200:
-        out.append("Aucune compilation GitHub n'a démarré : relancez ARCHIVEO_TOUT_AUTOMATIQUE.bat.")
+            stj, jobs = _http_json(f"{api}/actions/runs/{r.get('id')}/jobs")
+            detail = []
+            if stj == 200 and isinstance(jobs, dict):
+                for jb in jobs.get("jobs", []):
+                    etape = next((s_.get("name") for s_ in jb.get("steps", []) if s_.get("conclusion") == "failure"), "")
+                    detail.append(f"{jb.get('name')} : {jb.get('conclusion') or jb.get('status')}" + (f" (étape en échec : {etape})" if etape else ""))
+            if r.get("conclusion") == "success":
+                skipped = [d for d in detail if d.startswith("publier") and "skipped" in d]
+                out.append("Compilation de publication terminée sans erreur" + (", mais la publication a été IGNORÉE : cette version a déjà un numéro publié (tag existant). Relancez ARCHIVEO_TOUT_AUTOMATIQUE.bat après un changement : le numéro de version augmente seul." if skipped else ".") + f" Détail : {'; '.join(detail)}")
+            else:
+                out.append(f"La compilation de publication a ÉCHOUÉ ({r.get('conclusion')}) : {url_run}")
+                out.extend("   " + d for d in detail)
+                out.append("Envoyez Journal_Automatique\\Tout_Automatique_dernier.log (ARCHIVEO_TOUT_AUTOMATIQUE.bat) ou le nom de l'étape en échec ci-dessus.")
     return out
 
 
@@ -5806,12 +5823,14 @@ def _issuer_feedback(self, doc_id, template_id, proposed, final, source):
 
 
 # ================================================================== 12.4 : QUASI-DOUBLONS (meme document numerise deux fois, a des qualites differentes)
+@functools.lru_cache(maxsize=6000)
 def _shingles(text, n=5, limit=4000):
     t = re.sub(r"[^a-z0-9]+", " ", fold(text or ""))[:limit]
     t = t.translate(str.maketrans("oiluz", "01102")) if False else t
     return {t[i:i + n] for i in range(max(0, len(t) - n + 1))}
 
 
+@functools.lru_cache(maxsize=6000)
 def _numtoks(text):
     t = (text or "")[:6000].translate(_DIGIT_FIX)
     return {x for x in re.findall(r"\d{2,}", t)}
@@ -6161,3 +6180,201 @@ def smart_alerts(self, today=None, ignored=()):
                         out.append({"key": key, "kind": "Document manquant", "title": label_, "doc_id": last["id"], "when": f"{exp // 12}-{exp % 12 + 1:02d}-01",
                                     "detail": f"aucun document reçu pour {exp % 12 + 1:02d}/{exp // 12} (dernier : {last['date'][8:]}/{last['date'][5:7]}/{last['date'][:4]})"})
     return sorted(out, key=lambda a: (a["kind"], a["when"]))
+
+
+# ================================================================== 13.2 : DOUBLONS A QUATRE NIVEAUX (fichier, contenu, cle metier, texte, mise en page)
+LEVELS = {"identique": 3, "tres_probable": 2, "possible": 1}
+LEVEL_LABELS = {"identique": "Identique", "tres_probable": "Très probable", "possible": "Possible"}
+
+
+def text_fingerprint(text):
+    """Empreinte du contenu : texte normalise (sans accents, ponctuation ni espaces). '' si le texte est trop court pour etre significatif."""
+    t = re.sub(r"[^a-z0-9]", "", fold(text or ""))
+    return hashlib.sha256(t.encode("utf-8")).hexdigest()[:32] if len(t) >= 120 else ""
+
+
+def _num_key(n):
+    return re.sub(r"[^a-z0-9]", "", fold(str(n or "").translate(_DIGIT_FIX)))
+
+
+def _number_conflict(a, b):
+    """Deux numeros lisibles et differents (une seule lettre de difference, de meme longueur = erreur de lecture)."""
+    a, b = _num_key(a), _num_key(b)
+    if not a or not b or a == b:
+        return False
+    return not (len(a) == len(b) and sum(x != y for x, y in zip(a, b)) <= 1)
+
+
+def _g(r, k, default=""):
+    try:
+        v = r[k]
+    except (KeyError, IndexError, TypeError):
+        v = default
+    return default if v is None else v
+
+
+def pair_verdict(a, b):
+    """Compare deux documents (lignes de base ou resultats d'analyse). Retourne (niveau, score, [raisons]) ou None.
+    Niveaux : identique (fichier ou texte strictement identique), tres_probable, possible. Les montants et numeros contradictoires ecartent les copies
+    (deux factures mensuelles d'un meme emetteur se ressemblent mais ne sont pas des doublons)."""
+    sha_a, sha_b = _g(a, "sha256"), _g(b, "sha256")
+    if sha_a and sha_a == sha_b:
+        return "identique", 1.0, ["même fichier (empreinte SHA-256)"]
+    fa, fb = _g(a, "fp_text"), _g(b, "fp_text")
+    if fa and fa == fb:
+        return "identique", 0.99, ["texte strictement identique (fichier réenregistré ou retéléchargé)"]
+    ia, ib = fold(_g(a, "issuer")), fold(_g(b, "issuer"))
+    same_issuer = bool(ia and ib and (ia == ib or ia[:6] == ib[:6]))
+    amt_conf = _amount_conflict(_g(a, "amount"), _g(b, "amount"))
+    num_conf = _number_conflict(_g(a, "number"), _g(b, "number"))
+    na, nb = _num_key(_g(a, "number")), _num_key(_g(b, "number"))
+    same_num = bool(na and na == nb and len(na) >= 4 and same_issuer)
+    da, db_ = _g(a, "doc_date") or _g(a, "date"), _g(b, "doc_date") or _g(b, "date")
+    date_conf = bool(da and db_ and str(da)[:10] != str(db_)[:10])
+    pa, pb = _g(a, "fp_page") or _g(a, "page_hash"), _g(b, "fp_page") or _g(b, "page_hash")
+    vis = hash_similarity(pa, pb) if (pa and pb) else 0.0
+    n_a, n_b = _g(a, "pages", None), _g(b, "pages", None)
+    same_pages = (n_a is None or n_b is None or n_a == n_b)
+    if amt_conf:
+        return ("possible", 0.5, ["même numéro, mais montants différents"]) if same_num else None
+    if num_conf:
+        return None                                                  # deux numeros differents : documents distincts (factures mensuelles)
+    jt, jn = text_similarity(_g(a, "text"), _g(b, "text"))
+    if same_num and not date_conf:
+        return "tres_probable", 0.97, ["même émetteur et même numéro" + (" ; texte " + f"{jt:.0%} commun" if jt else "")]
+    if jt >= 0.80 and jn >= 0.80 and not num_conf and not date_conf:
+        return "tres_probable", round(min(jt, 1.0), 2), [f"texte {jt:.0%} commun et mêmes nombres" + (f" ; mise en page {vis:.0%} semblable" if vis >= 0.9 else "")]
+    if vis >= 0.93 and same_pages and jt >= 0.5 and not num_conf and not date_conf:
+        return "tres_probable", round(vis, 2), [f"même mise en page ({vis:.0%}) et texte {jt:.0%} commun"]
+    if jt >= NEAR_TEXT and jn >= NEAR_NUMS and not num_conf:
+        return "possible", round(min(jt, 1.0), 2), [f"texte {jt:.0%} commun" + (" ; dates différentes" if date_conf else "")]
+    if vis >= 0.93 and same_pages and not num_conf and (jt >= 0.3 or not _g(a, "text") or not _g(b, "text")):
+        return "possible", round(vis, 2), [f"même mise en page ({vis:.0%})"]
+    if same_num:
+        return "possible", 0.6, ["même numéro, dates différentes"]
+    return None
+
+
+@_ext
+def find_existing(self, a):
+    """Document deja archive qui correspond a un document en cours d'import (resultat d'analyse) : {'level','row','score','reasons'} ou None."""
+    ids = set()
+    rows = {}
+    def add(sql, p=()):
+        for r in self.conn.execute(sql, p):
+            rows[r["id"]] = r
+    cols = "id,title,issuer,doc_type,doc_date,amount,number,text,ocr_score,stored_path,imported_at,sha256,fp_text,fp_page,pages"
+    if a.get("sha256"):
+        add(f"SELECT {cols} FROM documents WHERE sha256=?", (a["sha256"],))
+    fp = text_fingerprint(a.get("text", ""))
+    if fp:
+        add(f"SELECT {cols} FROM documents WHERE fp_text=?", (fp,))
+    nk = _num_key(a.get("number"))
+    if nk and len(nk) >= 4:
+        add(f"SELECT {cols} FROM documents WHERE issuer<>'' AND replace(replace(lower(number),' ',''),'-','')=?", (nk,))
+    if a.get("issuer"):
+        add(f"SELECT {cols} FROM documents WHERE lower(issuer)=lower(?) ORDER BY imported_at DESC LIMIT 400", (a["issuer"],))
+    elif a.get("doc_type"):
+        add(f"SELECT {cols} FROM documents WHERE doc_type=? ORDER BY imported_at DESC LIMIT 300", (a["doc_type"],))
+    if a.get("page_hash"):
+        for r in self.conn.execute(f"SELECT {cols} FROM documents WHERE fp_page<>'' AND pages=? ORDER BY imported_at DESC LIMIT 600", (a.get("pages"),)):
+            rows[r["id"]] = r
+    probe = dict(a, fp_text=fp, fp_page=a.get("page_hash", ""))
+    best = None
+    for r in rows.values():
+        v = pair_verdict(probe, r)
+        if not v:
+            continue
+        lvl, score, reasons = v
+        key = (LEVELS[lvl], score)
+        if best is None or key > best[0]:
+            best = (key, {"level": lvl, "row": r, "score": score, "sim": score, "reasons": reasons})
+    return best[1] if best else None
+
+
+@_ext
+def ensure_fingerprints(self, with_pages=False, progress=None):
+    """Calcule les empreintes manquantes des documents deja archives : contenu (depuis le texte) et, si with_pages, mise en page de la 1re page (depuis le PDF)."""
+    n = 0
+    rows = self.conn.execute("SELECT id, text, stored_path, fp_text, fp_page FROM documents").fetchall()
+    for i, r in enumerate(rows):
+        fp_t = r["fp_text"] if r["fp_text"] is not None else None
+        upd = {}
+        if fp_t is None:
+            upd["fp_text"] = text_fingerprint(r["text"] or "")
+        if with_pages and not r["fp_page"] and fitz is not None and r["stored_path"] and Path(r["stored_path"]).exists():
+            try:
+                d = fitz.open(r["stored_path"])
+                try:
+                    upd["fp_page"] = page_hash(d[0]) if len(d) else ""
+                finally:
+                    d.close()
+            except Exception:
+                upd["fp_page"] = ""
+        if upd:
+            self.conn.execute("UPDATE documents SET " + ",".join(f"{k}=?" for k in upd) + " WHERE id=?", (*upd.values(), r["id"])); n += 1
+        if progress and i % 25 == 0:
+            progress(int(i * 100 / max(1, len(rows))), f"{i + 1}/{len(rows)} documents")
+    self.conn.commit()
+    if n:
+        log(f"Empreintes calculees : {n} document(s)" + (" (mise en page incluse)" if with_pages else ""))
+    return n
+
+
+@_ext
+def duplicate_groups(self, progress=None):
+    """Groupes de doublons avec niveau et raisons : [{'level','reasons','score','docs':[lignes, le meilleur scan en premier]}]. Les niveaux identique et tres probable
+    forment des groupes (liens transitifs) ; les « possibles » restent des paires."""
+    self.ensure_fingerprints()
+    rows = self.conn.execute("SELECT id,title,issuer,doc_type,doc_date,amount,number,text,ocr_score,stored_path,imported_at,sha256,fp_text,fp_page,pages FROM documents WHERE length(COALESCE(text,''))>0 OR fp_page<>''").fetchall()
+    byid = {r["id"]: r for r in rows}
+    cand = set()
+    def bucket(keyfn, cap=400):
+        d = {}
+        for r in rows:
+            k = keyfn(r)
+            if k:
+                d.setdefault(k, []).append(r["id"])
+        for ids in d.values():
+            if 1 < len(ids) <= cap:
+                for i in range(len(ids)):
+                    for j in range(i + 1, len(ids)):
+                        cand.add((ids[i], ids[j]))
+    bucket(lambda r: r["fp_text"])
+    bucket(lambda r: (fold(r["issuer"] or "")[:6], _num_key(r["number"])) if (r["issuer"] and len(_num_key(r["number"])) >= 4) else None)
+    bucket(lambda r: (fold(r["issuer"] or "")[:8], r["doc_type"] or "") if r["issuer"] and len(r["text"] or "") > 80 else None)
+    bucket(lambda r: ("d", fold(r["issuer"] or "")[:6], str(r["doc_date"] or "")[:10]) if r["issuer"] and r["doc_date"] and len(r["text"] or "") > 80 else None)     # gros emetteurs : meme jour
+    bucket(lambda r: ("m", fold(r["issuer"] or "")[:6], re.sub(r"\D", "", r["amount"] or "")) if r["issuer"] and r["amount"] and len(r["text"] or "") > 80 else None)  # gros emetteurs : meme valeur
+    for band in range(18):                                          # mise en page : 18 tranches de 14 bits, deux pages semblables (>= 93 %) partagent au moins une tranche
+        bucket(lambda r, b=band: (band, r["fp_page"][b * 14:(b + 1) * 14]) if r["fp_page"] and len(r["fp_page"]) >= 252 else None, cap=60)
+    pairs = []
+    for k, (i, j) in enumerate(cand):
+        v = pair_verdict(byid[i], byid[j])
+        if v:
+            pairs.append((i, j, v))
+        if progress and k % 500 == 0:
+            progress(int(k * 100 / max(1, len(cand))), f"{k}/{len(cand)} comparaisons")
+    parent = {}
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]; x = parent[x]
+        return x
+    for i, j, (lvl, sc, rs) in pairs:
+        if LEVELS[lvl] >= 2:
+            parent[find(i)] = find(j)
+    groups = {}
+    for i, j, (lvl, sc, rs) in pairs:
+        if LEVELS[lvl] >= 2:
+            g = groups.setdefault(find(i), {"ids": set(), "level": lvl, "score": sc, "reasons": []})
+            g["ids"].update((i, j))
+            if LEVELS[lvl] > LEVELS[g["level"]]:
+                g["level"] = lvl
+            g["score"] = max(g["score"], sc)
+            for r in rs:
+                if r not in g["reasons"]:
+                    g["reasons"].append(r)
+    out = [{"level": g["level"], "score": g["score"], "reasons": g["reasons"][:3], "docs": sorted((byid[x] for x in g["ids"]), key=lambda r: (-(r["ocr_score"] or 0.0), r["imported_at"] or ""))} for g in groups.values()]
+    for i, j, (lvl, sc, rs) in pairs:
+        if lvl == "possible" and find(i) != find(j):
+            out.append({"level": "possible", "score": sc, "reasons": rs, "docs": sorted((byid[i], byid[j]), key=lambda r: (-(r["ocr_score"] or 0.0), r["imported_at"] or ""))})
+    return sorted(out, key=lambda g: (-LEVELS[g["level"]], -g["score"]))
