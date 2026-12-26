@@ -1,4 +1,4 @@
-Journal de build 13.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 13.11 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -150,3 +150,45 @@ Journal de build 13.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] pair_verdict : meme fichier, meme texte (fichier different), rescan avec bruit OCR (tres probable), chiffre mal lu, numero abime (O/0), facture du mois suivant (aucun doublon), meme numero + montants differents (possible), mise en page seule (possible) ; find_existing a l'import ; duplicate_groups (groupe identique + rescan, meilleur scan en premier) ; ensure_fingerprints (5 puis 0) ; 2 006 documents : 5,3 s ; rescan retrouve parmi 2 006 documents en 0,01 s
 [OK] interface (faux Qt) : onglet Doublons construit, dialogue de rangement avec bandeau « tres probable » (raison + bouton ouvrir) ; 46 tests OK
 [NON EXECUTE] empreinte de mise en page sur de vrais PDF (PyMuPDF reel), rendu Qt reel, vrais doublons de votre base
+
+=== 13.3 (installation de la mise a jour) ===
+[OK] script .bat genere : attente par PID (tasklist CSV, find avec guillemets), taskkill /F apres 15 s, robocopy /R:3 /W:2, sous-programme de journal, fichier resultat ok/echec, restauration ; ASCII seulement ; apply_update : dossier modifiable, _internal present ; read_update_result (consomme) ; 47 tests OK
+[NON EXECUTE] cmd / robocopy / taskkill sous Windows, exe compile, antivirus
+
+=== 13.4 (affichage : champs coupes) ===
+[OK] fit_screen : 1340x900 -> 1256x672 (1280x720), 1340x720 (1366x768), inchange (1920x1080) ; 11 formulaires en make_form (lignes repliees) ; 21 fenetres bornees a l'ecran ; pages et boites de dialogue construites avec PySide6 simule ; 47 tests OK
+[NON EXECUTE] rendu Qt reel (PySide6 absent) : verifier visuellement la fenetre « Ou ranger ce document ? » a 125 % et 150 %
+
+=== 13.5 (classement par annee uniquement) ===
+[OK] build_destination : Rangement/Annee (anciens parametres layout/mois/emetteur ignores), « Sans date » ; reorganize_by_year : fichiers + originaux deplaces, base mise a jour, dossiers mois/emetteur vides supprimes, collisions de noms, documents en attente intacts, 2e passage sans effet, journal CSV, annulation complete ; correction d'annee = deplacement ; 51 tests OK
+[OK] interface (PySide6 simule) : page Outils (carte Rangement par annee), proposition unique au demarrage, annulation ; choix « Organisation » retire
+[NON EXECUTE] Windows reel (fichiers ouverts/verrouilles, gros volumes), rendu Qt reel
+
+=== 13.6 (publication directe depuis le PC) ===
+[OK] flux tout automatique (faux GitHub CLI, fausse compilation) : depot, installateur, creer_mise_a_jour.py reel (ZIP + update.json), notes, SHA256SUMS, « gh release create v13.6 ... --latest --target <commit> », verification de update.json en ligne ; release existante -> upload --clobber + edit --latest ; echec GitHub Actions non bloquant apres publication directe ; release.yml : etape « release deja publiee » (YAML valide)
+[NON EXECUTE] gh reel, compilation PyInstaller / Inno Setup reelles, GitHub Actions reel
+
+=== 13.7 (fiches de paie par destinataire) ===
+[OK] year_dir / build_destination : paie -> Rangement/Destinataire/Annee, autres -> Rangement/Annee ; variantes de nom (casse, accents, civilite, ordre) regroupees, personnes distinctes separees ; migration : 4 fiches (3 noms, 1 sans) + 1 facture, 2e passage sans effet, annulation ; destinataire lu dans le texte (Madame Claire DUPONT -> Claire DUPONT, source civilite) ; 55 tests OK
+[OK] interface (PySide6 simule) : pages construites ; apercu de destination ; deplacement et correction du client suivent le fichier
+[NON EXECUTE] Windows reel, vrais bulletins (noms en majuscules, adresses, doubles titulaires), rendu Qt reel
+
+=== 13.8 (affichage de la version en ligne) ===
+[OK] diagnose_update : ligne « Version annoncee en ligne par update.json » (disponible / a jour / plus ancienne que la votre / introuvable) ; fenetre Mises a jour : versions installee et en ligne, avertissement si la version en ligne est plus ancienne ; 55 tests OK
+[NON VERIFIE] contenu reel de https://github.com/metalliceran4-blip/Archiveo-app/releases/latest/download/update.json (adresse inaccessible depuis cet environnement)
+
+=== 13.9 (choix de la plus haute version en ligne) ===
+[OK] resolve_manifest_url : v13.2 / v13.10 / v13.9 / v14.0 pre-version / v13.99 brouillon / v13.11 sans update.json -> v13.10 ; API indisponible (403) ou liste vide -> adresse « latest » ; adresse non GitHub inchangee ; diagnostic « Latest » perime ; publication directe : gh release edit --latest + reverification ; 56 tests OK
+[NON VERIFIE] liste reelle des releases de https://github.com/metalliceran4-blip/Archiveo-app (inaccessible depuis cet environnement) ; gh reel
+
+=== 13.10 (destinataires : fusion des graphies) ===
+[OK] suggestions : Clair DUPONT / DUPONT Claire / Claire DUPONT regroupes, Paul et Pauline DUPONT separes ; rename_client : base mise a jour, fichiers deplaces dans le dossier a l'orthographe choisie, anciens dossiers supprimes, aucun fichier perdu ; alias memorises (canonical_client) ; fenetre ClientsDialog et carte Outils (PySide6 simule) ; 58 tests OK
+[NON EXECUTE] Qt reel (listes, boites de saisie), vrais bulletins
+[OK] diagnostic_github.py (+ .bat ASCII) : scenario simule (13.10 local, seule v13.2 publiee et « Latest », envoi non pousse, compilation en echec a l'etape des tests) -> conclusions correctes ; comparaison numerique 13.10 > 13.2 ; 59 tests OK
+[NON EXECUTE] GitHub reel (inaccessible depuis cet environnement)
+
+=== 13.11 (release permanente « maj » + plus haute version parmi trois sources) ===
+[OK] check_update : « latest » = 13.2 et « maj » = 13.11 -> 13.11 ; « maj » absente + API = 13.10 -> 13.10 ; seule « latest » -> 13.2 ; rien -> erreur ; adresse non GitHub inchangee ; flux de publication (faux gh) : release v13.11 --latest, edit --latest, release « maj » creee en pre-version avec update.json ; release.yml YAML valide (etape maj) ; 60 tests OK
+[NON EXECUTE] GitHub reel (inaccessible), gh reel
+[OK] liaison d'un dossier neuf au depot existant (git reel) : historique 2 commits (13.2 puis 13.11), fichiers du depot = fichiers locaux, push sans refus ; flux tout automatique (faux gh) : « Depot existant relie », release publiee sur le depot vise ; diagnostic dossier non relie ; 63 tests OK
+[NON EXECUTE] GitHub reel

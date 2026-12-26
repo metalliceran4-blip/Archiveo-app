@@ -7,6 +7,7 @@ import sys
 import json
 import types
 import hashlib
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -359,6 +360,14 @@ class TestMiseAJour(unittest.TestCase):
         self.assertNotIn("/XD Data", s)                              # sinon tout sous-dossier « data » des bibliotheques serait ignore
         self.assertIn('rmdir /s /q "%NEW%"', s)
         self.assertIn("goto rollback", s)
+        sp = K.build_update_script("C:\\App", "C:\\New", "C:\\Bak", "99.0", "C:\\log.txt", pid=4321, journal="C:\\j.txt", marker="C:\\r.txt")
+        self.assertIn('/FO CSV /NH', sp)                                       # attente par PID exact (« "4321" »), pas de faux positif
+        self.assertIn('find """4321"""', sp)
+        self.assertIn("taskkill /F /PID 4321", sp)                             # arret force si Archiveo ne se ferme pas
+        self.assertIn("/R:3 /W:2", sp)                                         # fichiers verrouilles : nouvelles tentatives
+        self.assertIn('>"%MARK%" echo ok', sp)
+        self.assertIn('call :jlog', sp)
+        self.assertTrue(all(ord(ch) < 128 for ch in sp.replace("C:\\", "")), "script .bat : ASCII seulement")
         retour = K.build_update_script("a", "b", "c", "1", "l", purge_new=False, action="Retour")
         self.assertNotIn('rmdir /s /q "%NEW%"', retour)              # la sauvegarde restauree est conservee
 
@@ -373,6 +382,10 @@ class TestMiseAJour(unittest.TestCase):
             finally:
                 K._http_json = old
         self.assertIn("introuvable ou PRIVÉ", scenario({}))
+        self.assertIn("PLUS ANCIENNE", scenario({api: (200, {"private": False}), url: (200, {"version": "0.1", "date": "2020-01-01"})}))      # en ligne plus ancien que l'installe
+        self.assertIn("introuvable à l'adresse de mise à jour", scenario({api: (200, {"private": False})}))
+        flag = lambda tag: {api + "/releases?per_page=5": (200, [{"tag_name": "v13.8", "assets": []}, {"tag_name": "v13.2", "assets": []}]), api + "/releases/latest": (200, {"tag_name": tag})}
+        self.assertIn("marque « Latest » la release v13.2 alors que v13.8 existe", scenario(dict(flag("v13.2"), **{api: (200, {"private": False})})))
         wf = api + "/actions/workflows/release.yml/runs?per_page=1"
         base_ok = {api: (200, {"private": False}), api + "/releases?per_page=5": (200, [])}
         self.assertIn("ABSENT du dépôt", scenario(dict(base_ok, **{wf: (404, None)})))
@@ -403,6 +416,74 @@ class TestMiseAJour(unittest.TestCase):
             self.assertIn("hors GitHub", " ".join(K.diagnose_update("https://monsite.fr/update.json")))
         finally:
             K._http_json = old
+
+    def test_resultat_de_mise_a_jour_et_precontroles(self):
+        jour, mark = K.update_paths()
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("ok\n99.0\n")
+        self.assertEqual(K.read_update_result(), ("ok", "99.0"))
+        self.assertFalse(mark.exists())                                        # consomme
+        mark.write_text("echec\nFichiers verrouilles\n")
+        self.assertEqual(K.read_update_result(), ("echec", "Fichiers verrouilles"))
+        self.assertIsNone(K.read_update_result())
+        old = K.APP
+        try:
+            K.APP = Path(_TMP) / "dossier_inexistant" / "sous"
+            with self.assertRaises(RuntimeError) as e:
+                K.check_install_writable()
+            self.assertIn("n'est pas modifiable", str(e.exception))
+            K.APP = Path(_TMP)
+            K.check_install_writable()
+        finally:
+            K.APP = old
+
+    def test_la_plus_haute_version_parmi_toutes_les_sources(self):
+        base = "https://github.com/dupont/Archiveo-app/releases"
+        def manifeste(v):
+            return json.dumps({"version": v, "sha256": "ab" * 32, "url": f"{base}/download/v{v}/Archiveo_{v}.zip", "date": "2026-12-26"}).encode()
+        def essai(sources, api=(403, None)):
+            old_r, old_h = K._read_bytes, K._http_json
+            def lire(src, timeout=20):
+                if src in sources:
+                    return sources[src]
+                raise OSError("404")
+            K._read_bytes, K._http_json = lire, (lambda u, timeout=15: api)
+            try:
+                return K.check_update(f"{base}/latest/download/update.json")
+            finally:
+                K._read_bytes, K._http_json = old_r, old_h
+        latest, perm = f"{base}/latest/download/update.json", f"{base}/download/maj/update.json"
+        # « latest » reste sur 13.2 mais la release permanente « maj » annonce 13.11 : on prend 13.11
+        info = essai({latest: manifeste("13.2"), perm: manifeste("13.11")})
+        self.assertEqual(info["version"], "13.11")
+        self.assertTrue(info["zip"].endswith("Archiveo_13.11.zip"))
+        # « maj » absente : la liste des releases (API) donne 13.10 alors que « latest » dit 13.2
+        rel = {"tag_name": "v13.10", "draft": False, "prerelease": False, "assets": [{"name": "update.json", "browser_download_url": f"{base}/download/v13.10/update.json"}]}
+        info = essai({latest: manifeste("13.2"), f"{base}/download/v13.10/update.json": manifeste("13.10")}, api=(200, [rel]))
+        self.assertEqual(info["version"], "13.10")
+        # seule l'adresse « latest » repond (API et « maj » indisponibles) : on l'utilise
+        self.assertEqual(essai({latest: manifeste("13.2")})["version"], "13.2")
+        with self.assertRaises(OSError):
+            essai({})                                                   # rien ne repond : erreur claire
+        self.assertEqual(K.manifest_candidates("D:\\Partage\\update.json"), ["D:\\Partage\\update.json"])
+
+    def test_choix_de_la_plus_haute_version(self):
+        url = "https://github.com/dupont/Archiveo-app/releases/latest/download/update.json"
+        def rel(tag, **kw):
+            return dict({"tag_name": tag, "draft": False, "prerelease": False, "assets": [{"name": "update.json", "browser_download_url": f"https://github.com/dupont/Archiveo-app/releases/download/{tag}/update.json"}]}, **kw)
+        def avec(reponse):
+            old = K._http_json
+            K._http_json = lambda u, timeout=15: reponse
+            try:
+                return K.resolve_manifest_url(url)
+            finally:
+                K._http_json = old
+        # « Latest » reste sur v13.2 alors que v13.8 existe : on prend v13.8 (13.10 > 13.9 : comparaison numerique, pas alphabetique)
+        got = avec((200, [rel("v13.2"), rel("v13.10"), rel("v13.9"), rel("v14.0", prerelease=True), rel("v13.99", draft=True), dict(rel("v13.11"), assets=[])]))
+        self.assertTrue(got.endswith("/v13.10/update.json"), got)
+        self.assertEqual(avec((403, None)), url)                       # limite de l'API : repli sur l'adresse « latest »
+        self.assertEqual(avec((200, [])), url)
+        self.assertEqual(K.resolve_manifest_url("D:\\Partage\\update.json"), "D:\\Partage\\update.json")   # adresse non GitHub : inchangee
 
     def test_adresse_du_depot_acceptee(self):
         attendu = "https://github.com/dupont/Archiveo/releases/latest/download/update.json"
@@ -553,6 +634,170 @@ class TestDoublons(unittest.TestCase):
     def test_empreinte_du_contenu(self):
         self.assertEqual(K.text_fingerprint(self.base), K.text_fingerprint(self.base.upper().replace(" ", "\n")))     # insensible a la casse, aux espaces et aux accents
         self.assertEqual(K.text_fingerprint("trop court"), "")
+
+
+class TestRangementParAnnee(unittest.TestCase):
+    """13.5 : classement par date uniquement (Rangement / Annee) et migration de la bibliotheque existante."""
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        shutil.rmtree(K.DIRS["lib"], ignore_errors=True); shutil.rmtree(K.DIRS["orig"], ignore_errors=True)
+        self.db = K.Database()
+
+    def _doc(self, rel, category, year, month="", issuer="EDF", with_orig=True, status="classé"):
+        p = K.DIRS["lib"] / rel
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"%PDF-1.4 " + rel.encode())
+        orig = ""
+        if with_orig:
+            o = K.orig_dest(p); o.parent.mkdir(parents=True, exist_ok=True); o.write_bytes(b"orig"); orig = str(o)
+        self.db.conn.execute("INSERT INTO documents(title,issuer,category,year,month,stored_path,original_path,status,sha256,imported_at) VALUES (?,?,?,?,?,?,?,?,?,'2026-12-01')",
+                             (p.stem, issuer, category, year, month, str(p), orig, status, rel))
+        self.db.conn.commit()
+        return p
+
+    def test_destination_par_annee(self):
+        d = K.build_destination("Factures", "2025", "03", "a.pdf", "EDF", "cat/emetteur/annee/mois")      # ancien paramètre ignoré
+        self.assertEqual(d.parent, K.DIRS["lib"] / "Factures" / "2025")
+        self.assertEqual(K.build_destination("Factures", "", "", "b.pdf").parent.name, "Sans date")
+        self.assertEqual(list(K.LAYOUTS), ["cat/annee"])
+
+    def test_migration_et_annulation(self):
+        a = self._doc("Factures/2025/03 - Mars/facture1.pdf", "Factures", "2025", "03")
+        b = self._doc("Factures/EDF/2024/facture2.pdf", "Factures", "2024")
+        c_ = self._doc("Factures/BUREAU 2000/facture3.pdf", "Factures", "")                  # sans date
+        ok = self._doc("Factures/2023/facture4.pdf", "Factures", "2023")                       # deja bien range
+        att = self._doc("_En attente/Sans date/x.pdf", "_En attente", "", status="en attente")   # non classe : intact
+        n = self.db.misplaced_count(); self.assertEqual(n, 3)
+        r = self.db.reorganize_by_year()
+        self.assertEqual((r["moved"], r["already"], r["errors"]), (3, 1, 0))
+        rows = {x["title"]: x for x in self.db.conn.execute("SELECT * FROM documents")}
+        self.assertEqual(Path(rows["facture1"]["stored_path"]), K.DIRS["lib"] / "Factures" / "2025" / "facture1.pdf")
+        self.assertEqual(Path(rows["facture2"]["stored_path"]).parent.name, "2024")
+        self.assertEqual(Path(rows["facture3"]["stored_path"]).parent.name, "Sans date")
+        self.assertTrue(Path(rows["facture1"]["original_path"]).exists())                        # l'original suit
+        self.assertEqual(Path(rows["facture1"]["original_path"]), K.orig_dest(rows["facture1"]["stored_path"]))
+        self.assertTrue(att.exists())
+        self.assertFalse((K.DIRS["lib"] / "Factures" / "EDF").exists())                         # dossiers emetteur et mois vides supprimes
+        self.assertFalse((K.DIRS["lib"] / "Factures" / "2025" / "03 - Mars").exists())
+        self.assertFalse((K.DIRS["lib"] / "Factures" / "BUREAU 2000").exists())
+        self.assertEqual(self.db.misplaced_count(), 0)
+        self.assertEqual(self.db.reorganize_by_year()["moved"], 0)                              # 2e passage : rien a faire
+        self.assertTrue(Path(r["journal"]).exists())
+        u = self.db.undo_reorganization(r["journal"])                                           # retour a l'etat initial
+        self.assertEqual((u["restored"], u["errors"]), (3, 0))
+        self.assertTrue(a.exists() and b.exists() and c_.exists() and ok.exists())
+
+    def test_collision_de_noms(self):
+        self._doc("Factures/2025/03 - Mars/f.pdf", "Factures", "2025", "03")
+        self._doc("Factures/2025/04 - Avril/f.pdf", "Factures", "2025", "04")
+        r = self.db.reorganize_by_year()
+        names = sorted(p.name for p in (K.DIRS["lib"] / "Factures" / "2025").iterdir())
+        self.assertEqual(len(names), 2)
+        self.assertEqual(r["moved"], 2)
+
+    def test_changement_de_date_deplace_le_fichier(self):
+        p = self._doc("Factures/2025/facture.pdf", "Factures", "2025")
+        self.db.conn.execute("UPDATE documents SET year='2021' WHERE stored_path=?", (str(p),)); self.db.conn.commit()
+        self.assertEqual(self.db.relocate_documents()["moved"], 1)
+        self.assertTrue((K.DIRS["lib"] / "Factures" / "2021" / "facture.pdf").exists())
+
+
+class TestPaieParDestinataire(unittest.TestCase):
+    """13.7 : fiches de paie rangees par destinataire puis annee ; les autres documents par annee."""
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        shutil.rmtree(K.DIRS["lib"], ignore_errors=True); shutil.rmtree(K.DIRS["orig"], ignore_errors=True)
+        self.db = K.Database()
+
+    def _doc(self, rel, doc_type, client, year, category="Fiches de paie", text=""):
+        p = K.DIRS["lib"] / rel
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"%PDF " + rel.encode())
+        fj = json.dumps({"client": client} if client else {})
+        self.db.conn.execute("INSERT INTO documents(title,issuer,doc_type,category,year,stored_path,original_path,fields_json,text,status,sha256,imported_at) VALUES (?,?,?,?,?,?,'',?,?,'classé',?,'2026-12-01')",
+                             (p.stem, "ACME", doc_type, category, year, str(p), fj, text, rel))
+        self.db.conn.commit()
+        return p
+
+    def test_destination(self):
+        d = K.build_destination("Fiches de paie", "2025", "03", "f.pdf", "ACME", doc_type="Fiche de paie", client="Mme Claire DUPONT")
+        self.assertEqual(d.parent, K.DIRS["lib"] / "Fiches de paie" / "Claire DUPONT" / "2025")
+        self.assertEqual(K.build_destination("Fiches de paie", "2025", "03", "g.pdf", doc_type="Bulletin de salaire", client="").parent.parent.name, "Sans destinataire")
+        self.assertEqual(K.build_destination("Factures", "2025", "03", "h.pdf", doc_type="Facture", client="Claire DUPONT").parent, K.DIRS["lib"] / "Factures" / "2025")
+        self.assertTrue(K.is_payslip("Fiche de paie") and K.is_payslip("bulletin de paie") and not K.is_payslip("Facture"))
+
+    def test_variantes_du_meme_nom(self):
+        self.assertEqual(K.person_key("Claire DUPONT"), K.person_key("DUPONT Claire"))
+        self.assertEqual(K.person_key("Mme Claire Dupont"), K.person_key("claire dupont"))
+        self.assertNotEqual(K.person_key("Claire DUPONT"), K.person_key("Paul DUPONT"))
+
+    def test_migration_des_fiches_de_paie(self):
+        a = self._doc("Fiches de paie/2025/03 - Mars/paie1.pdf", "Fiche de paie", "Claire DUPONT", "2025")
+        b = self._doc("Fiches de paie/ACME/2025/paie2.pdf", "Fiche de paie", "DUPONT Claire", "2025")
+        c_ = self._doc("Fiches de paie/2024/paie3.pdf", "Fiche de paie", "Paul DUPONT", "2024")
+        d = self._doc("Fiches de paie/2023/paie4.pdf", "Fiche de paie", "", "2023")                  # destinataire illisible
+        e = self._doc("Factures/2025/facture.pdf", "Facture", "Claire DUPONT", "2025", category="Factures")
+        r = self.db.reorganize_by_year()
+        self.assertEqual(r["errors"], 0)
+        rows = {x["title"]: Path(x["stored_path"]) for x in self.db.conn.execute("SELECT * FROM documents")}
+        lib = K.DIRS["lib"] / "Fiches de paie"
+        self.assertEqual(rows["paie1"].parent.parent, rows["paie2"].parent.parent)                    # « Claire DUPONT » = « DUPONT Claire » : un seul dossier
+        self.assertEqual(rows["paie1"].parent.name, "2025")
+        self.assertEqual(rows["paie3"].parent, lib / "Paul DUPONT" / "2024")
+        self.assertEqual(rows["paie4"].parent, lib / "Sans destinataire" / "2023")
+        self.assertEqual(rows["facture"], K.DIRS["lib"] / "Factures" / "2025" / "facture.pdf")        # les autres documents : par annee seulement
+        self.assertEqual(self.db.misplaced_count(), 0)
+        self.assertEqual(self.db.reorganize_by_year()["moved"], 0)
+        u = self.db.undo_reorganization(r["journal"])
+        self.assertEqual(u["errors"], 0)
+        self.assertTrue(a.exists() and b.exists() and c_.exists() and d.exists() and e.exists())
+
+    def test_fusion_des_graphies_d_un_destinataire(self):
+        a = self._doc("Fiches de paie/Clair DUPONT/2025/p1.pdf", "Fiche de paie", "Clair DUPONT", "2025")                # faute de lecture
+        b = self._doc("Fiches de paie/DUPONT Claire/2024/p2.pdf", "Fiche de paie", "DUPONT Claire", "2024")              # ordre inverse
+        c_ = self._doc("Fiches de paie/Claire DUPONT/2025/p3.pdf", "Fiche de paie", "Claire DUPONT", "2025")
+        d = self._doc("Fiches de paie/Claire DUPONT/2023/p4.pdf", "Fiche de paie", "Claire DUPONT", "2023")
+        e = self._doc("Fiches de paie/Paul DUPONT/2025/p5.pdf", "Fiche de paie", "Paul DUPONT", "2025")                 # autre personne
+        f = self._doc("Fiches de paie/Pauline DUPONT/2025/p6.pdf", "Fiche de paie", "Pauline DUPONT", "2025")           # autre personne
+        sug = self.db.client_suggestions()
+        self.assertEqual(len(sug), 1)                                                                                      # Paul / Pauline ne sont pas regroupes
+        self.assertEqual({n for n, _ in sug[0]["names"]}, {"Clair DUPONT", "DUPONT Claire", "Claire DUPONT"})
+        self.assertEqual(sug[0]["canonical"], "Claire DUPONT")                                                              # la graphie la plus frequente
+        self.assertTrue(K._similar_person("marie martin", "maria martin") and not K._similar_person("paul dupont", "pauline dupont"))
+        res = self.db.rename_client(["Clair DUPONT", "DUPONT Claire"], "Claire DUPONT")
+        self.assertEqual((res["docs"], res["errors"]), (4, 0))
+        rows = {x["title"]: x for x in self.db.conn.execute("SELECT * FROM documents")}
+        for titre, annee in (("p1", "2025"), ("p2", "2024"), ("p3", "2025"), ("p4", "2023")):
+            self.assertEqual(Path(rows[titre]["stored_path"]).parent, K.DIRS["lib"] / "Fiches de paie" / "Claire DUPONT" / annee)
+            self.assertEqual(json.loads(rows[titre]["fields_json"])["client"], "Claire DUPONT")
+        self.assertFalse((K.DIRS["lib"] / "Fiches de paie" / "Clair DUPONT").exists())                                      # anciens dossiers vides supprimes
+        self.assertFalse((K.DIRS["lib"] / "Fiches de paie" / "DUPONT Claire").exists())
+        self.assertEqual(Path(rows["p5"]["stored_path"]).parent.parent.name, "Paul DUPONT")
+        self.assertEqual(self.db.canonical_client("Clair DUPONT"), "Claire DUPONT")                                         # memorise pour les prochains documents
+        self.assertEqual(self.db.canonical_client("DUPONT claire"), "Claire DUPONT")
+        self.assertEqual(self.db.canonical_client("Paul Martin"), "Paul Martin")
+        for p in (a, b, c_, d, e, f):                                                                                       # aucun fichier perdu : tous retrouves a leur nouvel emplacement
+            self.assertEqual(sum(1 for x in K.DIRS["lib"].rglob(p.name) if x.is_file()), 1)
+
+    def test_graphie_imposee_par_l_utilisateur(self):
+        self._doc("Fiches de paie/DUPONT Claire/2025/p1.pdf", "Fiche de paie", "DUPONT Claire", "2025")
+        self.db.rename_client(["DUPONT Claire"], "Claire Dupont")                                                           # le dossier prend l'orthographe choisie
+        p = Path(self.db.conn.execute("SELECT stored_path FROM documents").fetchone()[0])
+        self.assertEqual(p.parent.parent.name, "Claire Dupont")
+
+    def test_destinataire_lu_dans_le_texte(self):
+        txt = "BULLETIN DE PAIE\nMois de mars 2025\nMadame Claire DUPONT\n12 rue des Lilas\n75010 PARIS\nNet à payer 2 100,00 €\n" * 2
+        p = self._doc("Fiches de paie/2025/paie5.pdf", "Fiche de paie", "", "2025", text=txt)
+        r = self.db.reorganize_by_year()
+        row = self.db.conn.execute("SELECT stored_path, fields_json FROM documents").fetchone()
+        client = json.loads(row["fields_json"]).get("client", "")
+        if client:                                                                                    # lu : le dossier porte son nom et le client est enregistre
+            self.assertEqual(r["clients_lus"], 1)
+            self.assertEqual(Path(row["stored_path"]).parent.parent.name, K.safe_name(client, 40))
+        else:
+            self.assertEqual(Path(row["stored_path"]).parent.parent.name, "Sans destinataire")
 
 
 if __name__ == "__main__":

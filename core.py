@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.2 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.11 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.2"
+APP_VERSION = "13.11"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -205,9 +205,8 @@ FIELDS = {"logo": "Logo / identité visuelle", "emetteur": "Émetteur / sociét�
           "iban": "IBAN", "autre": "Autre (nom libre)"}
 FIELD_COLORS = {"logo": "#e11d48", "emetteur": "#7c3aed", "type": "#0ea5e9", "numero": "#2563eb", "date": "#16a34a",
                 "periode": "#0d9488", "montant": "#d97706", "client": "#db2777", "siret": "#0891b2", "iban": "#4b5563", "autre": "#f97316"}
-LAYOUTS = {"cat/annee/mois": "Rangement / Année / Mois",
-           "cat/emetteur/annee": "Rangement / Émetteur / Année",
-           "cat/emetteur/annee/mois": "Rangement / Émetteur / Année / Mois"}
+LAYOUTS = {"cat/annee": "Rangement / Année"}      # 13.5 : classement par date uniquement (plus de dossiers par mois ni par emetteur)
+DEFAULT_LAYOUT = "cat/annee"
 MONTHS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
 MONTH_ALIASES = {"fevrier": 2, "aout": 8, "decembre": 12}
 BASE_KEYS = ("emetteur", "numero", "montant", "date", "periode", "type")
@@ -1158,7 +1157,7 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
            "text": text, "date_text": dtext, "ocr": rd["ocr"], "ocr_score": round(rd["score"], 2), "scan_info": rd["info"], "work_path": rd["work_path"],
            "low_conf": bool(rd["ocr"] and rd["score"] < LOW_OCR), "page_hash": p_hash, "page_sig": p_sig, "score_detail": "",
            "template_id": None, "template_name": "", "template_score": 0.0,
-           "fields": {}, "title": Path(path).stem, "layout": "cat/annee/mois", "status": "unknown",
+           "fields": {}, "title": Path(path).stem, "layout": DEFAULT_LAYOUT, "status": "unknown",
            "cand_id": None, "cand_name": "", "cand_score": 0.0, "rule_id": "", **info}
     try:
         res["pages_sig"] = pages_signature(doc) if len(doc) > 1 else ""
@@ -1197,7 +1196,7 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
         fields, ocr = apply_template(doc, best)
         res.update(template_id=best["id"], template_name=best["name"], template_score=round(bs, 2),
                    doc_type=best["doc_type"] or res["doc_type"], category=best["category"] or res["category"],
-                   layout=best.get("layout") or "cat/annee/mois", ocr=res["ocr"] or ocr)
+                   layout=best.get("layout") or DEFAULT_LAYOUT, ocr=res["ocr"] or ocr)
         zi = clean(fields.get("emetteur") or "")
         if best.get("issuer_name"):
             res["issuer"] = best["issuer_name"]           # le style designe son emetteur : plus de lecture approximative a corriger
@@ -1323,15 +1322,48 @@ def orig_dest(dest):
     return DIRS["orig"] / rel
 
 
-def build_destination(category, year, month, filename, issuer="", layout="cat/annee/mois"):
+_CIVILITES = {"m", "mr", "mme", "mlle", "melle", "monsieur", "madame", "mademoiselle"}
+
+
+def is_payslip(doc_type):
+    """Fiche / bulletin de paie : seul type range par destinataire (13.7)."""
+    f = fold(doc_type or "")
+    return any(k in f for k in ("fiche de paie", "bulletin de paie", "bulletin de salaire", "fiche de paye", "fiche de salaire"))
+
+
+def person_key(name):
+    """Cle de comparaison d'un nom de personne : insensible a la casse, aux accents, a la civilite et a l'ordre prenom / nom."""
+    return " ".join(sorted(t for t in re.findall(r"[a-z]+", fold(name)) if t not in _CIVILITES))
+
+
+def recipient_dir_name(parent, client, prefer=None):
+    """Nom du dossier du destinataire : reutilise un dossier existant du meme nom (« DUPONT Claire » = « Claire Dupont » = « Mme Claire DUPONT »).
+    prefer {cle: nom} impose l'orthographe choisie par l'utilisateur (fusion de destinataires)."""
+    key = person_key(client)
+    if key and prefer and key in prefer:
+        return safe_name(prefer[key], 40)
+    if key and Path(parent).exists():
+        try:
+            for d in sorted(Path(parent).iterdir()):
+                if d.is_dir() and person_key(d.name) == key:
+                    return d.name
+        except OSError:
+            pass
+    return safe_name(_civ_strip(client or "") or "Sans destinataire", 40)
+
+
+def year_dir(category, year, doc_type="", client="", prefer=None):
+    """Dossier de classement : Bibliotheque / Rangement / Annee ; fiches de paie : Bibliotheque / Rangement / Destinataire / Annee (« Sans date » si l'annee est inconnue)."""
+    y = str(year or "").strip()
     base = DIRS["lib"] / safe_name(category or "Divers")
-    for tok in (layout or "cat/annee/mois").split("/")[1:]:
-        if tok == "emetteur":
-            base /= safe_name(issuer or "Sans émetteur", 40)
-        elif tok == "annee":
-            base /= year or "Sans date"
-        elif tok == "mois" and year and month:
-            base /= f"{month} - {MONTHS_FR[int(month) - 1].capitalize()}"
+    if is_payslip(doc_type):
+        base = base / recipient_dir_name(base, client, prefer)
+    return base / (y if re.fullmatch(r"\d{4}", y) else "Sans date")
+
+
+def build_destination(category, year, month, filename, issuer="", layout=None, doc_type="", client=""):
+    """Classement par date (Rangement / Annee) ; fiches de paie par destinataire puis annee. Les parametres month, issuer et layout sont ignores (compatibilite)."""
+    base = year_dir(category, year, doc_type, client)
     base.mkdir(parents=True, exist_ok=True)
     dest, i = base / filename, 1
     while dest.exists():
@@ -1488,7 +1520,7 @@ class Database:
             out.append(d)
         return out
 
-    def save_template(self, name, doc_type, category, anchors, zones, page_hash="", layout="cat/annee/mois", date_pref="date",
+    def save_template(self, name, doc_type, category, anchors, zones, page_hash="", layout=DEFAULT_LAYOUT, date_pref="date",
                       issuer_name="", label_sig="", sig_samples=0, page_hashes="", pages_sig=""):
         tid = self.conn.execute("""INSERT INTO templates(name,doc_type,category,anchors,created_at,page_hash,layout,date_pref,issuer_name,label_sig,sig_samples,page_hashes,pages_sig)
                                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -1548,9 +1580,15 @@ class Database:
         return self.conn.execute("SELECT 1 FROM documents WHERE sha256=?", (sha,)).fetchone() is not None
 
     def insert_document(self, a, v, status):
+        try:
+            cl_ = (v.get("fields") or {}).get("client")
+            if cl_:
+                v["fields"]["client"] = self.canonical_client(cl_)
+        except Exception:
+            log_exception("Graphie du destinataire")
         fname = safe_name(f"{v['date'] or v['year'] or 'sans-date'} {v['doc_type']} {v['issuer']} {v['number']}", 110) + ".pdf"
         if status == "classé":
-            dest = build_destination(v["category"], v["year"], v["month"], fname, v["issuer"], v.get("layout") or "cat/annee/mois")
+            dest = build_destination(v["category"], v["year"], v["month"], fname, v["issuer"], v.get("layout") or DEFAULT_LAYOUT, v["doc_type"], (v.get("fields") or {}).get("client", ""))
         else:
             dest = build_destination("_En attente" if status == "en attente" else "_A verifier", "", "", safe_name(a["original_name"], 110))
         main_src, orig_src = a["path"], a.get("original_path") or a["path"]
@@ -1572,7 +1610,7 @@ class Database:
              v.get("rule_id", ""), keep["until"], keep["mode"], v.get("event_date", ""), keep["label"],
              a.get("ocr_score", 1.0), ocr_path, a.get("scan_info", ""), orig_path))
         if status == "classé" and a.get("template_id"):
-            last = {"title": v["title"], "category": v["category"], "layout": v.get("layout") or "cat/annee/mois",
+            last = {"title": v["title"], "category": v["category"], "layout": v.get("layout") or DEFAULT_LAYOUT,
                     "doc_type": v["doc_type"], "client": (v.get("fields") or {}).get("client", ""), "rule_id": v.get("rule_id", "")}
             self.conn.execute("UPDATE templates SET last_values=? WHERE id=?", (json.dumps(last, ensure_ascii=False), a["template_id"]))
         self.conn.commit()
@@ -1962,8 +2000,74 @@ def _read_bytes(src, timeout=20):
         return r.read()
 
 
+def resolve_manifest_url(url):
+    """GitHub : « releases/latest » suit le drapeau « Latest » de GitHub, qui peut rester sur une ANCIENNE release (ex. 13.2) alors que des versions plus recentes existent.
+    On interroge donc la liste des releases et on prend la PLUS HAUTE version publiee (ni brouillon ni pre-version) qui contient update.json. Repli : l'adresse donnee."""
+    mm = re.match(r"^https://github\.com/([^/]+)/([^/]+)/releases/latest/download/update\.json$", (url or "").strip(), re.I)
+    if not mm:
+        return url
+    st, rels = _http_json(f"https://api.github.com/repos/{mm.group(1)}/{mm.group(2)}/releases?per_page=50")
+    if st != 200 or not isinstance(rels, list):
+        return url
+    best = None
+    for r in rels:
+        if not isinstance(r, dict) or r.get("draft") or r.get("prerelease"):
+            continue
+        asset = next((a for a in r.get("assets", []) if isinstance(a, dict) and a.get("name") == "update.json" and a.get("browser_download_url")), None)
+        if not asset:
+            continue
+        v = vtuple(str(r.get("tag_name") or r.get("name") or ""))
+        if best is None or v > best[0]:
+            best = (v, asset["browser_download_url"], r.get("tag_name") or r.get("name"))
+    if not best:
+        return url
+    if str(best[2]).lstrip("vV") != "":
+        log(f"Mises a jour : release la plus recente trouvee = {best[2]} ({best[1]})")
+    return best[1]
+
+
+MANIFEST_TAG = "maj"      # release technique permanente : contient seulement update.json, remplace a chaque publication (adresse stable, independante du drapeau « Latest »)
+
+
+def manifest_candidates(url):
+    """Adresses ou chercher update.json : 1) la release permanente « maj », 2) la plus haute version de la liste des releases, 3) « latest ». Hors GitHub : l'adresse donnee."""
+    mm = re.match(r"^https://github\.com/([^/]+)/([^/]+)/releases/(?:latest/download|download/[^/]+)/update\.json$", (url or "").strip(), re.I)
+    if not mm:
+        return [url]
+    base = f"https://github.com/{mm.group(1)}/{mm.group(2)}/releases"
+    latest = f"{base}/latest/download/update.json"
+    out = [f"{base}/download/{MANIFEST_TAG}/update.json"]
+    try:
+        api = resolve_manifest_url(latest)
+    except Exception:
+        api = None
+    for u in (api, latest):
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
+def _load_best_manifest(src):
+    """Lit update.json a toutes les adresses candidates et garde celui de la PLUS HAUTE version. Retourne (manifeste, adresse retenue)."""
+    best, err = None, None
+    for cand in manifest_candidates(src):
+        try:
+            mf = json.loads(_read_bytes(cand).decode("utf-8-sig"))
+            v = vtuple(mf.get("version"))
+        except Exception as e:
+            err = err or e
+            continue
+        if best is None or v > best[0]:
+            best = (v, mf, cand)
+    if best is None:
+        raise err or ValueError("update.json illisible.")
+    if len(manifest_candidates(src)) > 1:
+        log(f"Mises a jour : manifeste retenu = version {best[1].get('version')} ({best[2]})")
+    return best[1], best[2]
+
+
 def check_update(manifest_src):
-    m = json.loads(_read_bytes(manifest_src).decode("utf-8-sig"))
+    m, manifest_src = _load_best_manifest(manifest_src)
     for k in ("version", "sha256"):
         if not m.get(k):
             raise ValueError(f"Manifeste invalide : champ « {k} » manquant.")
@@ -2031,6 +2135,14 @@ def diagnose_update(url):
     if st != 200 or not isinstance(repo, dict):
         return [f"Réponse inattendue de GitHub (code {st})."]
     out.append(f"Dépôt {slug} : " + ("PRIVÉ" if repo.get("private") else "public"))
+    st_m, man = _http_json(url)
+    if st_m == 200 and isinstance(man, dict) and man.get("version"):
+        vo, dv = str(man["version"]), vtuple(str(man["version"]))
+        verdict = ("une mise à jour est disponible" if dv > vtuple(APP_VERSION) else "identique : vous êtes à jour" if dv == vtuple(APP_VERSION)
+                   else f"PLUS ANCIENNE que la vôtre : votre version {APP_VERSION} n'est pas encore publiée en ligne (lancez ARCHIVEO_TOUT_AUTOMATIQUE.bat)")
+        out.append(f"Version annoncée en ligne par update.json : {vo}" + (f" (du {man['date']})" if man.get("date") else "") + f" ; version installée : {APP_VERSION} → {verdict}.")
+    elif st_m == 404:
+        out.append("update.json est introuvable à l'adresse de mise à jour : aucune release « latest » ne contient ce fichier.")
     if repo.get("private"):
         out.append("Un dépôt privé ne peut pas servir aux mises à jour : passez-le en Public (Settings > Danger Zone > Change visibility).")
     st, rels = _http_json(api + "/releases?per_page=5")
@@ -2038,6 +2150,10 @@ def diagnose_update(url):
     if not pub:
         out.append("Aucune release publiée : la première compilation GitHub n'est pas terminée ou a échoué (voir ci-dessous).")
     else:
+        hautes = sorted((r for r in pub if not r.get("prerelease")), key=lambda r: vtuple(str(r.get("tag_name") or "")), reverse=True)
+        st_l, flag = _http_json(api + "/releases/latest")
+        if hautes and st_l == 200 and isinstance(flag, dict) and vtuple(str(flag.get("tag_name") or "")) < vtuple(str(hautes[0].get("tag_name") or "")):
+            out.append(f"GitHub marque « Latest » la release {flag.get('tag_name')} alors que {hautes[0].get('tag_name')} existe : Archiveo choisit maintenant lui-même la plus haute version (les anciennes copies qui lisent « latest » seront corrigées par la prochaine publication).")
         r0 = next((r for r in pub if not r.get("prerelease")), None)
         if r0 is None:
             out.append("Seules des pré-versions existent : l'adresse « latest » les ignore. Publiez une release normale.")
@@ -2118,67 +2234,127 @@ def download_update(info, progress=None):
     return dest
 
 
-def build_update_script(app, new, bak, version, log_file, purge_new=True, action="Mise a jour"):
-    """Script .bat d'application : attend la fermeture, sauvegarde, copie, restaure en cas d'echec. Le dossier Data n'est exclu qu'A LA RACINE
-    (« /XD Data » seul exclurait aussi tout sous-dossier « data » des bibliotheques, qui ne serait alors pas mis a jour)."""
+def build_update_script(app, new, bak, version, log_file, purge_new=True, action="Mise a jour", pid=None, journal=None, marker=None):
+    """Script .bat d'application : attend la fermeture d'Archiveo (par PID, arret force apres 15 s), sauvegarde, copie (nouvelles tentatives sur fichiers verrouilles),
+    restaure en cas d'echec, journalise chaque etape et ecrit un fichier resultat que l'application lit au redemarrage.
+    Le dossier Data n'est exclu qu'A LA RACINE (« /XD Data » seul exclurait aussi tout sous-dossier « data » des bibliotheques)."""
     purge = 'rmdir /s /q "%NEW%" 2>nul' if purge_new else "rem sauvegarde conservee"
+    jour = journal or log_file
+    mark = marker or (str(Path(str(log_file)).parent / "resultat_mise_a_jour.txt"))
+    if pid:
+        wait = (f'tasklist /FI "PID eq {pid}" /FO CSV /NH 2>nul | find """{pid}""" >nul\n'
+                'if errorlevel 1 goto go\n'
+                'set /a N+=1\n'
+                f'if %N% EQU 15 call :jlog "Archiveo ne se ferme pas : arret force du processus {pid}"\n'
+                f'if %N% EQU 15 taskkill /F /PID {pid} >nul 2>&1')
+    else:
+        wait = """tasklist /FI "IMAGENAME eq Archiveo.exe" 2>nul | find /I "Archiveo.exe" >nul
+if errorlevel 1 goto go
+set /a N+=1"""
     return f"""@echo off
 setlocal
 set "APP={app}"
 set "NEW={new}"
 set "BAK={bak}"
 set "LOG={log_file}"
-echo [%date% %time%] [INFO] {action} {APP_VERSION} vers {version} : attente de la fermeture d'Archiveo >> "%LOG%"
+set "JOUR={jour}"
+set "MARK={mark}"
+call :jlog "{action} {APP_VERSION} vers {version} : attente de la fermeture d'Archiveo"
 set /a N=0
 :wait
-tasklist /FI "IMAGENAME eq Archiveo.exe" 2>nul | find /I "Archiveo.exe" >nul
-if errorlevel 1 goto go
-set /a N+=1
-if %N% GTR 60 goto timeout
+{wait}
+if %N% GTR 45 goto timeout
 timeout /t 1 /nobreak >nul
 goto wait
 :go
-robocopy "%APP%" "%BAK%" /E /XD "%APP%\\Data" /XF Archiveo.log /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 goto fail
-robocopy "%NEW%" "%APP%" /E /XD "%NEW%\\Data" /XF Archiveo.log /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 goto rollback
-echo [%date% %time%] [INFO] {action} appliquee : version {version} >> "%LOG%"
+call :jlog "Archiveo ferme : sauvegarde de la version actuelle"
+robocopy "%APP%" "%BAK%" /E /R:2 /W:1 /XD "%APP%\\Data" /XF Archiveo.log /NFL /NDL /NJH /NJS /NP >nul
+set "RC=%errorlevel%"
+call :jlog "sauvegarde : code robocopy %RC% (0 a 7 = succes)"
+if %RC% GEQ 8 goto fail
+robocopy "%NEW%" "%APP%" /E /R:3 /W:2 /XD "%NEW%\\Data" /XF Archiveo.log /NFL /NDL /NJH /NJS /NP >nul
+set "RC=%errorlevel%"
+call :jlog "copie de la nouvelle version : code robocopy %RC% (0 a 7 = succes)"
+if %RC% GEQ 8 goto rollback
+call :jlog "{action} appliquee : version {version}"
+>"%MARK%" echo ok
+>>"%MARK%" echo {version}
 {purge}
 start "" "%APP%\\Archiveo.exe"
 exit /b 0
 :rollback
-echo [%date% %time%] [ERROR] Echec de la copie : restauration de la sauvegarde >> "%LOG%"
-robocopy "%BAK%" "%APP%" /E /XD "%BAK%\\Data" /XF Archiveo.log /NFL /NDL /NJH /NJS /NP >nul
+call :jlog "ECHEC de la copie : restauration de la sauvegarde"
+robocopy "%BAK%" "%APP%" /E /R:3 /W:2 /XD "%BAK%\\Data" /XF Archiveo.log /NFL /NDL /NJH /NJS /NP >nul
+>"%MARK%" echo echec
+>>"%MARK%" echo Des fichiers de l'application sont verrouilles (antivirus ou autre programme) : l'ancienne version a ete remise en place.
 start "" "%APP%\\Archiveo.exe"
 exit /b 1
 :fail
-echo [%date% %time%] [ERROR] Sauvegarde impossible : mise a jour annulee >> "%LOG%"
+call :jlog "ECHEC : sauvegarde impossible, mise a jour annulee"
+>"%MARK%" echo echec
+>>"%MARK%" echo La sauvegarde de la version actuelle a echoue (disque plein ou dossier protege) : mise a jour annulee, rien n'a ete modifie.
 start "" "%APP%\\Archiveo.exe"
 exit /b 1
 :timeout
-echo [%date% %time%] [ERROR] Archiveo ne s'est pas ferme : mise a jour annulee >> "%LOG%"
+call :jlog "ECHEC : Archiveo ne s'est pas ferme, mise a jour annulee"
+>"%MARK%" echo echec
+>>"%MARK%" echo Archiveo ne s'est pas ferme a temps : mise a jour annulee. Fermez Archiveo puis recommencez.
 exit /b 1
+:jlog
+>>"%JOUR%" echo [%date% %time%] %~1
+>>"%LOG%" echo [%date% %time%] [INFO] %~1
+exit /b 0
 """
+
+
+def update_paths():
+    return DIRS["maj"] / "journal_mise_a_jour.txt", DIRS["maj"] / "resultat_mise_a_jour.txt"
+
+
+def check_install_writable():
+    """Le dossier d'installation doit etre modifiable (sinon la mise a jour echouerait apres la fermeture du logiciel)."""
+    probe = Path(APP) / ".archiveo_test_ecriture"
+    try:
+        probe.write_text("ok")
+        probe.unlink()
+    except Exception as e:
+        raise RuntimeError(f"Le dossier d'installation n'est pas modifiable ({APP}) : {e}.\nInstallez Archiveo dans un dossier de votre profil (installateur Archiveo_Setup) ou lancez-le en administrateur.")
 
 
 def apply_update(zip_path, version):
     if not getattr(sys, "frozen", False):
         raise RuntimeError("La mise à jour automatique fonctionne uniquement avec la version compilée (Archiveo.exe).")
+    check_install_writable()
     ex = DIRS["maj"] / "extract"
     shutil.rmtree(ex, ignore_errors=True)
     with zipfile.ZipFile(zip_path) as z:
         z.extractall(ex)
     if not (ex / "Archiveo.exe").exists():
         raise RuntimeError("Archive invalide après extraction.")
+    if (Path(APP) / "_internal").exists() and not (ex / "_internal").exists():
+        raise RuntimeError("Archive invalide : le dossier _internal est absent du paquet de mise à jour.")
     DIRS["backup"].mkdir(parents=True, exist_ok=True)
     for p in sorted(DIRS["backup"].glob("Archiveo_*"), key=lambda p: p.stat().st_mtime)[:-2]:
         shutil.rmtree(p, ignore_errors=True)
     bak = DIRS["backup"] / f"Archiveo_{APP_VERSION}_{datetime.now():%Y%m%d_%H%M%S}"
     bat = DIRS["maj"] / "appliquer_mise_a_jour.bat"
-    script = build_update_script(APP, ex, bak, version, LOG_FILE)
+    jour, mark = update_paths()
+    mark.unlink(missing_ok=True)
+    script = build_update_script(APP, ex, bak, version, LOG_FILE, pid=os.getpid(), journal=jour, marker=mark)
     bat.write_text(script.replace("\n", "\r\n"), encoding="oem" if os.name == "nt" else "utf-8", errors="replace")
-    log(f"Lancement du script de mise a jour : {bat} (sauvegarde : {bak})")
+    log(f"Lancement du script de mise a jour : {bat} (sauvegarde : {bak} ; journal : {jour})")
     subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x00000008 | 0x00000200, close_fds=True)
+
+
+def read_update_result():
+    """Resultat de la derniere installation (ecrit par le script) : ('ok'|'echec', detail) ou None ; le fichier est consomme."""
+    _, mark = update_paths()
+    try:
+        lines = [l.strip() for l in mark.read_text(encoding="oem" if os.name == "nt" else "utf-8", errors="replace").splitlines() if l.strip()]
+        mark.unlink(missing_ok=True)
+    except Exception:
+        return None
+    return (lines[0], lines[1] if len(lines) > 1 else "") if lines else None
 
 
 def list_app_backups():
@@ -2202,7 +2378,8 @@ def rollback_update():
     bak = DIRS["backup"] / f"Archiveo_{APP_VERSION}_{datetime.now():%Y%m%d_%H%M%S}_avant_retour"
     bat = DIRS["maj"] / "retour_version_precedente.bat"
     DIRS["maj"].mkdir(parents=True, exist_ok=True)
-    script = build_update_script(APP, src, bak, ver, LOG_FILE, purge_new=False, action="Retour a la version precedente")
+    jour, mark = update_paths()
+    script = build_update_script(APP, src, bak, ver, LOG_FILE, purge_new=False, action="Retour a la version precedente", pid=os.getpid(), journal=jour, marker=mark)
     bat.write_text(script.replace("\n", "\r\n"), encoding="oem" if os.name == "nt" else "utf-8", errors="replace")
     log(f"Retour a la version precedente : {bat} (source : {src}, sauvegarde actuelle : {bak})")
     subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x00000008 | 0x00000200, close_fds=True)
@@ -2737,6 +2914,7 @@ def watch_candidates(folder, seen, min_age=6):
 # ================================================================== 9.5 : ETIQUETTES, CHAMPS, VUES, REGLES, SUJETS, VERSIONS, HISTORIQUE, COURRIEL
 def ensure_extras(conn):
     c = conn
+    c.execute("CREATE TABLE IF NOT EXISTS client_aliases (alias_key TEXT PRIMARY KEY, canonical TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, color TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS doc_tags (doc_id INTEGER, tag_id INTEGER, PRIMARY KEY(doc_id, tag_id))")
     c.execute("CREATE TABLE IF NOT EXISTS field_defs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, ftype TEXT DEFAULT 'texte')")
@@ -6378,3 +6556,266 @@ def duplicate_groups(self, progress=None):
         if lvl == "possible" and find(i) != find(j):
             out.append({"level": "possible", "score": sc, "reasons": rs, "docs": sorted((byid[i], byid[j]), key=lambda r: (-(r["ocr_score"] or 0.0), r["imported_at"] or ""))})
     return sorted(out, key=lambda g: (-LEVELS[g["level"]], -g["score"]))
+
+
+# ================================================================== 13.5 : CLASSEMENT PAR ANNEE (migration des documents existants)
+def _remove_empty_dirs(root, min_depth=1):
+    """Supprime les dossiers vides sous root (du plus profond au plus haut) ; les dossiers a moins de min_depth niveaux sous root sont conserves."""
+    n = 0
+    root = Path(root)
+    if not root.exists():
+        return 0
+    for d in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        try:
+            if len(d.relative_to(root).parts) >= min_depth and not any(d.iterdir()):
+                d.rmdir(); n += 1
+        except OSError:
+            pass
+    return n
+
+
+@_ext
+def relocate_documents(self, ids=None, progress=None, journal=None, prefer=None):
+    """Range les documents classes dans Rangement / Annee : deplace le fichier (et son original conserve), met la base a jour. ids=None : toute la bibliotheque.
+    Retourne {'moved','already','missing','errors','empty_dirs'} ; journal (liste) recoit une ligne par document deplace pour pouvoir annuler."""
+    q = "SELECT id, category, year, doc_type, issuer, text, fields_json, stored_path, original_path, ocr_path FROM documents WHERE status='classé'"
+    rows = self.conn.execute(q).fetchall()
+    if ids is not None:
+        want = set(ids); rows = [r for r in rows if r["id"] in want]
+    out = {"moved": 0, "already": 0, "missing": 0, "errors": 0, "empty_dirs": 0, "clients_lus": 0}
+    known = None
+    for k, r in enumerate(rows):
+        try:
+            src = Path(r["stored_path"] or "")
+            if not r["stored_path"] or not src.exists():
+                out["missing"] += 1; continue
+            client = _doc_client(r)
+            if is_payslip(r["doc_type"]) and not client and (r["text"] or "").strip():
+                if known is None:
+                    known = self.known_clients()
+                try:
+                    cls = find_clients(r["text"], known, issuer=r["issuer"] or "")
+                except Exception:
+                    cls = []
+                if cls:
+                    client = cls[0]["value"]
+                    try:
+                        fj = json.loads(r["fields_json"] or "{}")
+                    except ValueError:
+                        fj = {}
+                    fj["client"] = client
+                    self.conn.execute("UPDATE documents SET fields_json=? WHERE id=?", (json.dumps(fj, ensure_ascii=False), r["id"]))
+                    out["clients_lus"] += 1
+            target = year_dir(r["category"], r["year"], r["doc_type"], client, prefer)
+            if os.path.normcase(str(src.parent.resolve())) == os.path.normcase(str(target.resolve())):
+                out["already"] += 1; continue
+            dest = safe_move(src, target / src.name)
+            new_orig, new_ocr = r["original_path"] or "", r["ocr_path"] or ""
+            if new_orig and Path(new_orig).exists():
+                new_orig = str(safe_move(new_orig, orig_dest(dest)))
+            if new_ocr and Path(new_ocr).exists() and Path(new_ocr).parent == src.parent:
+                new_ocr = str(safe_move(new_ocr, dest.parent / Path(new_ocr).name))
+            self.conn.execute("UPDATE documents SET stored_path=?, original_path=?, ocr_path=? WHERE id=?", (str(dest), new_orig, new_ocr, r["id"]))
+            if journal is not None:
+                journal.append((r["id"], r["stored_path"], str(dest), r["original_path"] or "", new_orig, r["ocr_path"] or "", new_ocr))
+            out["moved"] += 1
+            if out["moved"] % 50 == 0:
+                self.conn.commit()
+        except Exception:
+            out["errors"] += 1; log_exception(f"Rangement par annee : document #{r['id']}")
+        if progress and k % 10 == 0:
+            progress(int(k * 100 / max(1, len(rows))), f"{k + 1}/{len(rows)} documents")
+    self.conn.commit()
+    if out["moved"]:
+        out["empty_dirs"] = _remove_empty_dirs(DIRS["lib"], 2) + _remove_empty_dirs(DIRS["orig"], 2)
+    return out
+
+
+@_ext
+def reorganize_by_year(self, progress=None):
+    """Reorganise TOUTE la bibliotheque en Rangement / Annee (suppression des dossiers par mois et par emetteur). Sauvegarde de la base + journal CSV pour annuler."""
+    import csv
+    self.snapshot("rangement_par_annee")
+    journal = []
+    out = self.relocate_documents(None, progress, journal)
+    if not journal:
+        out["journal"] = ""
+        log("Rangement par annee : rien a deplacer")
+        return out
+    DIRS["journaux"].mkdir(parents=True, exist_ok=True)
+    jp = DIRS["journaux"] / f"rangement_par_annee_{datetime.now():%Y%m%d_%H%M%S}.csv"
+    k_ = 1
+    while jp.exists():
+        jp = DIRS["journaux"] / f"rangement_par_annee_{datetime.now():%Y%m%d_%H%M%S}_{k_}.csv"; k_ += 1
+    with open(jp, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f, delimiter=";"); w.writerow(["id", "ancien_fichier", "nouveau_fichier", "ancien_original", "nouvel_original", "ancien_ocr", "nouvel_ocr"]); w.writerows(journal)
+    out["journal"] = str(jp)
+    log(f"Rangement par annee : {out['moved']} deplace(s), {out['already']} deja bien rangé(s), {out['missing']} introuvable(s), {out['errors']} erreur(s), {out['empty_dirs']} dossier(s) vide(s) supprime(s) ; journal {jp}")
+    return out
+
+
+def last_reorganization_journal():
+    try:
+        return sorted(DIRS["journaux"].glob("rangement_par_annee_*.csv"), key=lambda p: (p.stat().st_mtime, p.name))[-1]
+    except IndexError:
+        return None
+
+
+@_ext
+def undo_reorganization(self, journal=None, progress=None):
+    """Annule le dernier rangement par annee : remet chaque fichier a son ancien emplacement (d'apres le journal CSV)."""
+    import csv
+    jp = Path(journal) if journal else last_reorganization_journal()
+    if not jp or not Path(jp).exists():
+        raise RuntimeError("Aucun journal de rangement à annuler.")
+    with open(jp, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    out = {"restored": 0, "missing": 0, "errors": 0}
+    for k, r in enumerate(rows):
+        try:
+            cur = Path(r["nouveau_fichier"])
+            if not cur.exists():
+                out["missing"] += 1; continue
+            back = safe_move(cur, r["ancien_fichier"])
+            orig = r["ancien_original"]
+            if orig and r["nouvel_original"] and Path(r["nouvel_original"]).exists():
+                orig = str(safe_move(r["nouvel_original"], orig))
+            ocr = r["ancien_ocr"]
+            if ocr and r["nouvel_ocr"] and Path(r["nouvel_ocr"]).exists():
+                ocr = str(safe_move(r["nouvel_ocr"], ocr))
+            self.conn.execute("UPDATE documents SET stored_path=?, original_path=?, ocr_path=? WHERE id=?", (str(back), orig, ocr, int(r["id"])))
+            out["restored"] += 1
+        except Exception:
+            out["errors"] += 1; log_exception("Annulation du rangement par annee")
+        if progress and k % 10 == 0:
+            progress(int(k * 100 / max(1, len(rows))), f"{k + 1}/{len(rows)}")
+    self.conn.commit()
+    _remove_empty_dirs(DIRS["lib"], 2); _remove_empty_dirs(DIRS["orig"], 2)
+    return out
+
+
+@_ext
+def misplaced_count(self):
+    """Nombre de documents classes dont le fichier n'est pas a sa place (Rangement / Annee ; fiches de paie : Rangement / Destinataire / Annee)."""
+    n = 0
+    for r in self.conn.execute("SELECT category, year, doc_type, fields_json, stored_path FROM documents WHERE status='classé'"):
+        p = Path(r["stored_path"] or "")
+        if r["stored_path"] and p.exists() and os.path.normcase(str(p.parent)) != os.path.normcase(str(year_dir(r["category"], r["year"], r["doc_type"], _doc_client(r)))):
+            n += 1
+    return n
+
+
+# ================================================================== 13.10 : DESTINATAIRES (fusion des orthographes differentes)
+def _edit1(a, b):
+    """Vrai si a et b different d'au plus une lettre (substitution, ajout ou oubli)."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) <= 1
+    a, b = (a, b) if len(a) < len(b) else (b, a)
+    return any(a == b[:i] + b[i + 1:] for i in range(len(b)))
+
+
+def _similar_person(ka, kb):
+    """Deux cles de personne (voir person_key) designent probablement la meme personne : memes mots, a une faute de frappe / de lecture pres (mots de 5 lettres ou plus).
+    « Paul DUPONT » et « Pauline DUPONT » restent distincts."""
+    if ka == kb:
+        return True
+    ta, tb = ka.split(), kb.split()
+    if not ta or len(ta) != len(tb):
+        return False
+    libres = list(tb)
+    for x in ta:
+        hit = next((y for y in libres if x == y or (len(x) >= 5 and len(y) >= 5 and _edit1(x, y))), None)
+        if hit is None:
+            return False
+        libres.remove(hit)
+    return True
+
+
+@_ext
+def client_stats(self):
+    """Destinataires / clients saisis : [{'value','key','docs','payslips','ids'}] (ordre alphabetique de la cle, les variantes voisines se suivent)."""
+    st = {}
+    for r in self.conn.execute("SELECT id, doc_type, fields_json FROM documents"):
+        v = _doc_client(r)
+        if not v:
+            continue
+        d = st.setdefault(v, {"value": v, "key": person_key(v), "docs": 0, "payslips": 0, "ids": []})
+        d["docs"] += 1; d["payslips"] += 1 if is_payslip(r["doc_type"]) else 0; d["ids"].append(r["id"])
+    return sorted(st.values(), key=lambda d: (d["key"], d["value"]))
+
+
+@_ext
+def client_suggestions(self):
+    """Groupes de graphies proches d'un meme destinataire : [{'names': [(valeur, nb documents)...], 'canonical': valeur la plus frequente}] (au moins deux graphies)."""
+    stats = self.client_stats()
+    parent = list(range(len(stats)))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]; x = parent[x]
+        return x
+    for i in range(len(stats)):
+        for j in range(i + 1, len(stats)):
+            if _similar_person(stats[i]["key"], stats[j]["key"]):
+                parent[find(i)] = find(j)
+    groups = {}
+    for i, s in enumerate(stats):
+        groups.setdefault(find(i), []).append(s)
+    out = []
+    for g in groups.values():
+        if len(g) > 1:
+            g = sorted(g, key=lambda s: (-s["docs"], s["value"]))
+            out.append({"names": [(s["value"], s["docs"]) for s in g], "canonical": g[0]["value"]})
+    return sorted(out, key=lambda x: x["canonical"].lower())
+
+
+@_ext
+def canonical_client(self, name):
+    """Graphie retenue pour un destinataire : alias memorises (fusions passees), sinon graphie deja connue ayant la meme cle (casse, ordre, civilite)."""
+    name = (name or "").strip()
+    key = person_key(name)
+    if not key:
+        return name
+    r = self.conn.execute("SELECT canonical FROM client_aliases WHERE alias_key=?", (key,)).fetchone()
+    if r:
+        return r[0]
+    best = [s for s in self.client_stats() if s["key"] == key]
+    if best:
+        return max(best, key=lambda s: (s["docs"], s["value"] == name))["value"]
+    return name
+
+
+@_ext
+def rename_client(self, olds, new, remember=True, progress=None):
+    """Fusionne / renomme des destinataires : tous les documents dont le destinataire est dans olds recoivent le nom new ; les fiches de paie rejoignent le dossier de ce nom.
+    remember : les anciennes graphies sont memorisees (les prochains documents recevront directement le bon nom). Retourne {'docs','moved','errors'}."""
+    new = clean(new)
+    if not new:
+        raise ValueError("Le nom du destinataire est vide.")
+    keys = {person_key(o) for o in olds} | {person_key(new)}
+    ids = []
+    for s in self.client_stats():
+        if s["key"] in keys or s["value"] in set(olds):
+            ids += s["ids"]
+    self.snapshot("destinataires")
+    for i in ids:
+        r = self.conn.execute("SELECT fields_json FROM documents WHERE id=?", (i,)).fetchone()
+        try:
+            fj = json.loads(r[0] or "{}")
+        except ValueError:
+            fj = {}
+        fj["client"] = new
+        self.conn.execute("UPDATE documents SET fields_json=? WHERE id=?", (json.dumps(fj, ensure_ascii=False), i))
+    if remember:
+        for o in set(olds) | {new}:
+            k = person_key(o)
+            if k:
+                self.conn.execute("INSERT OR REPLACE INTO client_aliases(alias_key, canonical) VALUES (?,?)", (k, new))
+    self.conn.commit()
+    rel = self.relocate_documents(ids, progress, prefer={person_key(new): new})
+    self.log_action("destinataire", None, f"{len(ids)} document(s) : {', '.join(sorted(set(olds)))} -> {new}")
+    log(f"Destinataires fusionnes : {sorted(set(olds))} -> {new} ({len(ids)} document(s), {rel['moved']} fichier(s) deplace(s))")
+    return {"docs": len(ids), "moved": rel["moved"], "errors": rel["errors"]}

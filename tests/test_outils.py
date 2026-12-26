@@ -10,6 +10,7 @@ import github_setup as gs      # noqa: E402
 import generer_site            # noqa: E402
 import notes_version           # noqa: E402
 import tout_automatique as ta  # noqa: E402
+import diagnostic_github as dg  # noqa: E402
 
 
 class TestOutilsPublication(unittest.TestCase):
@@ -93,6 +94,92 @@ class TestOutilsPublication(unittest.TestCase):
         n = notes_version.notes()
         self.assertTrue(n.strip())
         self.assertIn("Data", n)
+
+
+class TestDiagnosticGithub(unittest.TestCase):
+    def test_version_locale_non_publiee_et_latest_perime(self):
+        api = "https://api.github.com/repos/dupont/Archiveo-app"
+        rel = lambda tag: {"tag_name": tag, "draft": False, "prerelease": False, "assets": [{"name": "update.json"}]}
+        table = {api: (200, {"private": False, "default_branch": "main"}), api + "/releases?per_page=30": (200, [rel("v13.2"), rel("v13.10")]), api + "/releases/latest": (200, {"tag_name": "v13.2"}),
+                 api + "/actions/workflows/release.yml/runs?per_page=6": (200, {"workflow_runs": []})}
+        old_http, old_git, old_out, old_which = dg.http_json, dg.git, dg.OUT, dg.shutil.which
+        dg.L.clear()
+        try:
+            dg.http_json = lambda u, timeout=20: table.get(u, (404, None))
+            dg.git = lambda *a: (0, "https://github.com/dupont/Archiveo-app.git") if a[:2] == ("config", "--get") else (1, "")
+            dg.OUT = Path(sys.path[0]) / "_diag_test.txt"
+            dg.shutil.which = lambda n: None
+            dg.main()
+        finally:
+            dg.http_json, dg.git, dg.OUT, dg.shutil.which = old_http, old_git, old_out, old_which
+            (Path(sys.path[0]) / "_diag_test.txt").unlink(missing_ok=True)
+        rapport = "\n".join(dg.L)
+        self.assertIn("GitHub marque « Latest » v13.2 alors que v13.10 existe", rapport)      # comparaison numerique : 13.10 > 13.2
+        self.assertIn("Aucune compilation n'a jamais démarré", rapport)
+
+
+
+class TestDiagnosticDossierNonRelie(unittest.TestCase):
+    def test_dossier_sans_depot(self):
+        old_http, old_git, old_out, old_which = dg.http_json, dg.git, dg.OUT, dg.shutil.which
+        dg.L.clear()
+        try:
+            dg.http_json = lambda u, timeout=20: (404, None)
+            dg.git = lambda *a: (1, "")
+            dg.OUT = Path(sys.path[0]) / "_diag_test2.txt"
+            dg.main()
+        finally:
+            dg.http_json, dg.git, dg.OUT, dg.shutil.which = old_http, old_git, old_out, old_which
+            (Path(sys.path[0]) / "_diag_test2.txt").unlink(missing_ok=True)
+        self.assertIn("n'est PAS relié à GitHub", "\n".join(dg.L))
+
+
+class TestLiaisonDepotExistant(unittest.TestCase):
+    """Un ZIP dezippe dans un dossier neuf (sans .git) doit publier sur LE depot lu par les Archiveo installes, en gardant son historique."""
+
+    def test_depot_prefere(self):
+        old = gs.ROOT
+        import tempfile
+        tmp = Path(tempfile.mkdtemp()); (tmp / "assets").mkdir()
+        try:
+            gs.ROOT = tmp
+            self.assertEqual(gs.depot_prefere(), "")
+            (tmp / "assets" / "depot_github.txt").write_text("metalliceran4-blip/Archiveo-app\n", encoding="utf-8")
+            self.assertEqual(gs.depot_prefere(), "metalliceran4-blip/Archiveo-app")
+            (tmp / "assets" / "depot_github.txt").write_text("n'importe quoi\n", encoding="utf-8")
+            self.assertEqual(gs.depot_prefere(), "")
+        finally:
+            gs.ROOT = old
+
+    def test_liaison_sans_perdre_l_historique(self):
+        import shutil as sh_, subprocess as sp, tempfile
+        if not sh_.which("git"):
+            self.skipTest("git absent")
+        tmp = Path(tempfile.mkdtemp()); bare, seed, work = tmp / "remote.git", tmp / "seed", tmp / "work"
+        def run(*a, cwd):
+            return sp.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+        run("git", "init", "--bare", "-b", "main", str(bare), cwd=tmp)
+        seed.mkdir(); run("git", "init", "-b", "main", cwd=seed)
+        run("git", "config", "user.name", "t", cwd=seed); run("git", "config", "user.email", "t@t.fr", cwd=seed)
+        (seed / "core.py").write_text("APP_VERSION = '13.2'"); (seed / "ancien.txt").write_text("a supprimer")
+        run("git", "add", "-A", cwd=seed); run("git", "commit", "-m", "Archiveo 13.2", cwd=seed)
+        run("git", "remote", "add", "origin", str(bare), cwd=seed); run("git", "push", "-u", "origin", "main", cwd=seed)
+        work.mkdir(); (work / "core.py").write_text("APP_VERSION = '13.11'"); (work / "nouveau.txt").write_text("x")
+        old = gs.ROOT
+        try:
+            gs.ROOT = work
+            gs.sh("git", "init", "-b", "main"); gs.sh("git", "config", "user.name", "t"); gs.sh("git", "config", "user.email", "t@t.fr")
+            self.assertTrue(gs.relier_depot_existant("x/y", url=str(bare)))
+            self.assertTrue(gs.commit_all("Archiveo 13.11"))
+            gs.sh("git", "push", "-u", "origin", "main")                                     # avance rapide : pas de refus « unrelated histories »
+        finally:
+            gs.ROOT = old
+        verif = tmp / "verif"
+        run("git", "clone", str(bare), str(verif), cwd=tmp)
+        self.assertEqual(run("git", "rev-list", "--count", "HEAD", cwd=verif), "2")          # historique conserve : 13.2 puis 13.11
+        self.assertIn("13.11", (verif / "core.py").read_text())
+        self.assertTrue((verif / "nouveau.txt").exists())
+        self.assertFalse((verif / "ancien.txt").exists())                                    # le depot reflete vos fichiers
 
 
 if __name__ == "__main__":

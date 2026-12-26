@@ -155,6 +155,32 @@ def affiche_liens(slug):
     print("Ensuite, à chaque nouvelle version : double-clic sur ARCHIVEO_TOUT_AUTOMATIQUE.bat")
 
 
+DEPOT_FICHIER = "depot_github.txt"
+
+
+def depot_prefere():
+    """Depot GitHub visé (assets/depot_github.txt, ligne « compte/depot ») : celui que lisent les Archiveo déjà installés. '' si absent ou invalide."""
+    try:
+        s = (ROOT / "assets" / DEPOT_FICHIER).read_text(encoding="utf-8-sig").strip().splitlines()[0].strip()
+    except Exception:
+        return ""
+    return s if re.fullmatch(r"[\w.-]+/[\w.-]+", s) else ""
+
+
+def relier_depot_existant(slug, url=None):
+    """Relie ce dossier (sans historique git : ZIP dezippe dans un dossier neuf) au depot EXISTANT sans perdre son historique ni modifier les fichiers locaux :
+    la branche locale pointe sur celle du depot, puis « git add -A » enregistre en un commit la difference entre vos fichiers et le depot. Retourne True si le depot avait une branche main."""
+    url = url or f"https://github.com/{slug}.git"
+    sh("git", "remote", "add", "origin", url)
+    sh("git", "fetch", "origin", "--tags", check=False)
+    code, _ = sh("git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main", check=False)
+    if code != 0:
+        return False
+    sh("git", "symbolic-ref", "HEAD", "refs/heads/main")
+    sh("git", "update-ref", "refs/heads/main", "refs/remotes/origin/main")
+    return True
+
+
 def deposer(login):
     """Cree (ou reutilise) le depot public, y envoie tout le code et regle le depot. Retourne le slug « compte/depot »."""
     if not has_git_repo():
@@ -163,8 +189,20 @@ def deposer(login):
     if remote_url():
         slug, vide = repo_slug(remote_url()), None
     else:
-        nom, vide = choisir_depot(login)
-        slug = f"{login}/{nom}"
+        slug, vide = None, None
+        pref = depot_prefere()
+        if pref:
+            c1, _ = sh("gh", "repo", "view", pref, check=False)
+            c2, droit = sh("gh", "api", f"repos/{pref}", "--jq", ".permissions.push", check=False)
+            if c1 == 0 and c2 == 0 and droit.strip() == "true":
+                relier_depot_existant(pref)
+                slug = pref
+                print(f"Dépôt existant relié : https://github.com/{pref} (celui que lisent vos Archiveo installés)")
+            else:
+                print(f"Le dépôt {pref} n'est pas accessible en écriture avec ce compte GitHub ({login}) : un autre dépôt va être utilisé. Connectez-vous avec le compte propriétaire pour publier sur {pref}.")
+        if slug is None:
+            nom, vide = choisir_depot(login)
+            slug = f"{login}/{nom}"
     ecrire_adresse_mises_a_jour(slug)
     commit_all(f"Archiveo {version()} - première publication")
     sh("git", "branch", "-M", "main")
@@ -230,6 +268,7 @@ def adresse_seule():
         slug = repo_slug(remote_url()) if (ROOT / ".git").exists() and shutil.which("git") else ""
     except Exception:
         slug = ""
+    slug = slug or depot_prefere()
     if slug:
         ecrire_adresse_mises_a_jour(slug)
         print(f"Adresse des mises a jour : https://github.com/{slug}/releases/latest/download/update.json")

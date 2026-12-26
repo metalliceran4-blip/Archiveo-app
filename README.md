@@ -1,11 +1,78 @@
-# Archiveo 13.2
+# Archiveo 13.11
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.2.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.11.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.11 (26/12/2026) : toujours la dernière version, quelle que soit l'étiquette « Latest »
+- **Problème** : « Latest » (GitHub) peut rester sur une ancienne release (13.2) : un Archiveo qui lit seulement cette adresse propose toujours la 13.2.
+- **Release permanente « maj »** : à chaque publication, `update.json` est aussi déposé dans une release technique **`maj`** (pré-version, jamais « Latest ») dont l'adresse ne change jamais : `https://github.com/VOUS/DEPOT/releases/download/maj/update.json`.
+- **Archiveo lit trois sources et garde la plus haute version** : 1) la release permanente `maj`, 2) la liste des releases (la plus haute version publiée), 3) l'adresse « latest ». Si une source est en panne, les autres suffisent.
+- Le dossier de publication (publication directe depuis le PC comme compilation GitHub) met à jour `maj` ; le journal de `ARCHIVEO_TOUT_AUTOMATIQUE.bat` affiche la version lue aux deux adresses ; `ARCHIVEO_DIAGNOSTIC_GITHUB.bat` aussi.
+- Une copie d'Archiveo plus ancienne que la 13.11 ne lit que « latest » : le `.bat` force « Latest » sur la dernière release pour qu'elle voie aussi la bonne version, et il faut installer une fois la 13.11 pour bénéficier des trois sources.
+- **Cause trouvée par le diagnostic** : le dossier où le ZIP était dézippé n'était **pas relié à GitHub** (pas de dossier `.git`). Le `.bat` créait donc un autre dépôt (« Archiveo », « Archiveo-ged »...) au lieu de publier dans `Archiveo-app`, que lisent vos Archiveo installés : ils restaient sur la 13.2.
+- **Correction** : `assets/depot_github.txt` désigne le dépôt à utiliser (`metalliceran4-blip/Archiveo-app`). Un dossier non relié est maintenant relié à ce dépôt **sans perdre son historique** (la branche locale reprend celle du dépôt, puis un commit enregistre la différence) ; si le compte connecté n'a pas le droit d'écrire dans ce dépôt, un message l'explique avant tout autre choix. La compilation locale utilise aussi ce dépôt pour l'adresse des mises à jour.
+- **Diagnostic** : même sur un dossier non relié, il lit le dépôt visé, annonce « ce dossier n'est PAS relié à GitHub » et liste les dépôts parasites « Archiveo* » éventuels.
+- Tests : 63 (dont un test avec un vrai dépôt git : historique conservé, envoi sans refus).
+
+## Version 13.10 (26/12/2026) : fusion des destinataires écrits différemment
+- **Plus > Outils > « 👥 Gérer les destinataires... »** : liste toutes les graphies (avec le nombre de documents et de fiches de paie) et propose des **regroupements** : mêmes mots à une faute de lecture près (« Clair DUPONT » = « Claire DUPONT »), ordre prénom / nom inversé, casse ou civilité différentes. « Paul DUPONT » et « Pauline DUPONT » ne sont jamais regroupés automatiquement.
+- **Fusionner la sélection** (ou « Appliquer les suggestions », groupe par groupe, avec votre confirmation) : vous choisissez ou tapez le nom final ; tous les documents le reçoivent, les fiches de paie rejoignent le dossier de ce nom (l'orthographe choisie est celle du dossier), les anciens dossiers vides sont supprimés. Copie de la base avant.
+- **Mémoire** : les anciennes graphies sont enregistrées ; à l'import suivant, « Clair DUPONT » devient automatiquement « Claire DUPONT ». Une graphie déjà connue (même nom, autre casse / ordre) est reprise sans demander.
+- Un destinataire corrigé sur un seul document (menu « Corriger le client ») déplace aussi le fichier.
+- **🔎 ARCHIVEO_DIAGNOSTIC_GITHUB.bat** (nouveau, aucune modification) : écrit `Journal_Automatique\Diagnostic_GitHub.txt` : version du dossier, envoi git (commit local / distant, fichiers non envoyés, étiquettes), connexion GitHub et autorisations, **liste des releases avec le drapeau « Latest »**, contenu de `update.json` en ligne, dernières compilations GitHub avec **l'étape en échec**, et une **conclusion** en clair (version non publiée, « Latest » périmé, envoi absent, autorisation manquante...).
+- Tests : 59.
+
+## Version 13.9 (26/12/2026) : toujours la bonne version en ligne
+- **Cause trouvée** : l'adresse `releases/latest/download/update.json` suit le drapeau « Latest » de GitHub, qui était resté sur la release **13.2** alors que des versions plus récentes existaient (ou n'avaient jamais été publiées).
+- **Archiveo** ne se fie plus à ce drapeau : pour une adresse GitHub, il lit la **liste des releases** et choisit la **version la plus haute** (comparaison numérique : 13.10 > 13.9) parmi les releases publiées (ni brouillon ni pré-version) qui contiennent `update.json`. Si l'API GitHub est indisponible (limite de requêtes, réseau), il retombe sur l'adresse « latest ».
+- **Publication** : après chaque publication directe, Archiveo force « Latest » sur la nouvelle release et le revérifie (réaffirmé si l'adresse annonce encore une autre version) ; les anciennes copies d'Archiveo qui lisent « latest » sont ainsi aussi corrigées.
+- **Diagnostic** : signale « GitHub marque Latest la release X alors que Y existe ».
+- Tests : 56.
+
+## Version 13.8 (26/12/2026) : la fenêtre Mises à jour dit enfin ce qui est en ligne
+- **Problème** : « Vous êtes à jour » s'affichait aussi quand la version annoncée en ligne par `update.json` était **plus ancienne** que la version installée (version pas encore publiée) : impossible de voir la différence.
+- **Maintenant** : la fenêtre affiche toujours « version installée X, version en ligne Y (date) » ; si la version en ligne est plus ancienne, un avertissement l'explique et renvoie vers ARCHIVEO_TOUT_AUTOMATIQUE.bat (publication directe). Le **Diagnostic** commence par « Version annoncée en ligne par update.json : Y ; version installée : X → verdict » (disponible, à jour, ou plus ancienne que la vôtre), ou « update.json introuvable ».
+- Tests : 55.
+
+## Version 13.7 (26/12/2026) : fiches de paie rangées par destinataire
+- **Fiches / bulletins de paie** : Bibliothèque / Rangement / **Destinataire** / Année (par exemple Fiches de paie / Claire DUPONT / 2025). Tous les autres documents restent en Rangement / Année.
+- **Même personne, un seul dossier** : « Claire DUPONT », « DUPONT Claire » et « Mme Claire Dupont » (casse, accents, civilité et ordre prénom / nom ignorés) vont dans le même dossier ; deux personnes différentes restent séparées.
+- **Destinataire illisible** : Archiveo le relit dans le texte du bulletin (civilité, libellé, bloc d'adresse, noms déjà connus) et l'enregistre ; sinon le dossier « Sans destinataire ».
+- **Documents existants** : proposition unique au lancement (et commande Plus > Outils > « 📅 Ranger toute la bibliothèque ») ; sauvegarde de la base, journal CSV, annulation, dossiers vides supprimés. Le choix du dossier suit aussi la correction de la date ou du client (le fichier se déplace).
+- Fenêtre de rangement : la destination affichée montre le dossier du destinataire pour une fiche de paie.
+- Tests : 55.
+
+## Version 13.6 (26/12/2026) : publication directe depuis votre PC
+- **Problème** : la mise à jour n'apparaissait « pas en ligne » tant que la compilation de GitHub Actions (15 à 40 min, opaque en cas d'échec) n'avait pas abouti.
+- **Correction** : `ARCHIVEO_TOUT_AUTOMATIQUE.bat` publie maintenant **lui-même** la release depuis votre PC, juste après la compilation locale : paquet de mise à jour (ZIP + update.json avec SHA-256), installateur, `SHA256SUMS.txt`, envoyés avec GitHub CLI (`gh release create`, ou remplacement si la release existe). Il **vérifie ensuite que `releases/latest/download/update.json` annonce la bonne version**.
+- La compilation GitHub reste un filet de sécurité : elle ne remplace plus une release déjà publiée, et son échec n'est plus bloquant quand la publication directe a réussi. Option `--sans-publication-directe` pour l'ancien comportement.
+- Prérequis : Windows, `build_exe.bat` qui aboutit (même compilation qu'avant), connexion GitHub (autorisation demandée par le .bat).
+- Limite : `gh`, la compilation et la publication réelles n'ont pas pu être exécutés ici (flux testé avec un faux GitHub CLI et une fausse compilation).
+
+## Version 13.5 (26/12/2026) : classement par année uniquement
+- **Un seul rangement** : Bibliothèque / **Rangement / Année** (« Sans date » si la date est inconnue). Fini les dossiers par mois et par émetteur ; le choix « Organisation » disparaît de la fenêtre de rangement et de la création de style.
+- **Documents existants** : au premier lancement, Archiveo propose de ranger toute la bibliothèque par année (une seule fois ; la commande reste dans Plus > Outils > « 📅 Ranger toute la bibliothèque par année »). Il déplace les fichiers **et leurs originaux conservés**, met la base à jour, supprime les dossiers devenus vides (mois, émetteurs comme « BUREAU 2000 ») et gère les noms identiques en ajoutant (1), (2)...
+- **Sécurité** : copie de la base avant, journal CSV (`Data\Journaux\rangement_par_annee_*.csv`), bouton **↩ Annuler le dernier rangement**. Les documents « en attente » ou « à vérifier » ne sont pas touchés.
+- **Date corrigée = fichier déplacé** : après « Corriger la date » ou « Relire les dates », le fichier rejoint le dossier de la bonne année.
+- Tests : 51.
+
+## Version 13.4 (26/12/2026) : plus aucun champ coupé
+- **Cause** : fenêtres de 1 300 à 1 440 px de large créées sans tenir compte de l'écran. Avec la mise à l'échelle Windows (125 à 150 %, par exemple 1920 x 1080 vu comme 1280 x 720) ou sur un portable 1366 x 768, les formulaires étaient comprimés : « Valeur finale » n'affichait que « 25,96 » tronqué, et des boutons sortaient de l'écran.
+- **Correction** : toutes les fenêtres (21) sont bornées à la zone disponible de l'écran (taille et taille minimale) ; tous les formulaires (11) passent en mode « ligne repliée » : si un champ ne tient pas à côté de son libellé, il se place dessous, sur toute la largeur.
+- **Fenêtre « Où ranger ce document ? »** : colonne des champs élargie (4/7 au lieu de 5/6), largeur minimale du formulaire, champ de saisie jamais inférieur à 130 px, listes « Autres propositions » compactes (info-bulle) et boutons raccourcis en « 🎯 Sur le PDF » (info-bulle complète).
+- Tests : 47. Limite : rendu non vérifié visuellement (PySide6 réel indisponible ici).
+
+## Version 13.3 (25/12/2026) : installation de la mise à jour fiabilisée
+- **Fermeture** : si Archiveo ne se terminait pas (fil d'arrière-plan), le script d'installation attendait en vain puis abandonnait. Archiveo ferme maintenant la base proprement, puis force sa sortie après 4 s ; le script attend le **processus exact** (par son numéro, sans confusion avec d'autres) et l'arrête de force après 15 s.
+- **Fichiers verrouillés** (antivirus, indexation) : la copie réessaie (3 fois, 2 s), puis **restaure l'ancienne version** en cas d'échec.
+- **Contrôles avant de fermer** : le dossier d'installation doit être modifiable (sinon message clair, rien n'est fermé) ; le paquet doit contenir `Archiveo.exe` et `_internal`.
+- **Journal détaillé** `Data\Mises_a_jour\journal_mise_a_jour.txt` : chaque étape et les codes de robocopy. Au redémarrage, une **installation échouée est signalée** avec la raison, le journal et la marche à suivre (la version actuelle reste intacte).
+- Bouton **🌐 Page des versions** dans la fenêtre Mises à jour (téléchargement manuel de l'installateur en cas de blocage).
+- Tests : 47. Limite : le script .bat (robocopy, taskkill) n'a pas pu être exécuté ici (Linux) : il a été relu et contrôlé (ASCII, structure) mais pas lancé sous Windows.
 
 ## Version 13.2 (25/12/2026) : savoir si un document est déjà archivé (quatre niveaux)
 - **Identique (certain)** : même fichier (SHA-256) **ou même texte** (empreinte du contenu normalisé : casse, accents, espaces et ponctuation ignorés) : un PDF réenregistré ou retéléchargé est reconnu. À l'import, le document est **ignoré** et le résumé dit à quel document archivé il correspond.

@@ -1,5 +1,23 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.11 (26/12/2026)
+- Mises à jour : release permanente « maj » (update.json à adresse stable) ; Archiveo lit « maj », la liste des releases et « latest » puis garde la plus haute version ; publication et diagnostic mis à jour.
+## 13.10 (26/12/2026)
+- Destinataires : fenêtre de gestion (graphies, suggestions de regroupement, fusion / renommage avec déplacement des fiches de paie, mémorisation des alias pour les prochains imports).
+## 13.9 (26/12/2026)
+- Mises à jour : Archiveo choisit la plus haute version publiée (liste des releases GitHub) au lieu de suivre le drapeau « Latest » ; « Latest » est forcé et revérifié à chaque publication directe ; le diagnostic signale un drapeau « Latest » périmé.
+## 13.8 (26/12/2026)
+- Mises à jour : la fenêtre et le diagnostic affichent la version annoncée en ligne par update.json et la comparent à la version installée (plus de faux « à jour » quand la version en ligne est plus ancienne).
+## 13.7 (26/12/2026)
+- Fiches de paie rangées par destinataire puis année (variantes de nom regroupées, destinataire relu dans le texte, « Sans destinataire » sinon) ; migration des documents existants avec journal et annulation ; le fichier suit la correction du client.
+## 13.6 (26/12/2026)
+- Publication directe depuis le PC (paquet de mise à jour, installateur, release GitHub, vérification de update.json) sans attendre GitHub Actions ; la compilation GitHub ne remplace plus une release déjà publiée.
+## 13.5 (26/12/2026)
+- Classement par année uniquement (Rangement / Année) ; migration de la bibliothèque existante avec journal et annulation ; dossiers vides supprimés ; un fichier suit la correction de sa date.
+## 13.4 (26/12/2026)
+- Interface : fenêtres bornées à l'écran disponible, formulaires à lignes repliées, champ « Valeur finale » toujours lisible, boutons « Sur le PDF » compacts.
+## 13.3 (25/12/2026)
+- Installation de la mise à jour fiabilisée : fermeture forcée si besoin, attente par PID, nouvelles tentatives sur fichiers verrouillés, restauration en cas d'échec, contrôles préalables, journal détaillé, échec signalé au redémarrage, bouton Page des versions.
 ## 13.2 (25/12/2026)
 - Doublons à quatre niveaux (identique, très probable, possible) : fichier, contenu, numéro d'émetteur, texte et mise en page ; garde-fous sur montants et numéros ; doublons identiques ignorés à l'import avec le document correspondant indiqué ; onglet Doublons par niveau avec raisons ; recalcul des empreintes des documents déjà archivés.
 ## 13.1 (24/12/2026)
