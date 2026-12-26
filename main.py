@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.11 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.12 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -2908,7 +2908,7 @@ class MainWindow(QMainWindow):
         self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0)
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
-        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
+        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
         self.watch_seen = set(json.loads(str(self.settings.value("watch_seen", "[]")) or "[]"))
         self.watch_timer = QTimer(self); self.watch_timer.setInterval(30000); self.watch_timer.timeout.connect(self.watch_tick); self.watch_timer.start()
         log(f"Fenetre principale prete en {time.time() - self._t_start:.1f} s ({self.db.stats()['total']} document(s))")
@@ -3032,6 +3032,33 @@ class MainWindow(QMainWindow):
         except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Rangement par annee"); QMessageBox.warning(self, "Rangement par année", str(e)); return
         QApplication.restoreOverrideCursor(); self.refresh()
         QMessageBox.information(self, "Rangement par année", f"{r['moved']} document(s) déplacé(s), {r['already']} déjà bien rangé(s)" + (f", {r['clients_lus']} destinataire(s) de fiche de paie lu(s) dans le texte" if r.get("clients_lus") else "") + (f", {r['missing']} introuvable(s)" if r["missing"] else "") + (f", {r['errors']} erreur(s) (voir le journal d'Archiveo)" if r["errors"] else "") + f".\n{r['empty_dirs']} dossier(s) vide(s) supprimé(s)." + (f"\n\nJournal (pour annuler) : {r['journal']}" if r["journal"] else ""))
+
+    def update_learn_summary(self):
+        try: s = self.db.learned_summary()
+        except Exception: log_exception("Resume de l'apprentissage"); return
+        n = s["ok"] + s["ko"]
+        self.learn_lbl.setText(f"{s['emplacements']} emplacement(s) appris, {s['confirmations']} confirmation(s)" + (f" ; lectures apprises justes : {s['ok']} sur {n} ({s['ok'] * 100 // n} %)" if n else " ; aucune lecture apprise contrôlée pour l'instant."))
+
+    def learn_existing(self, auto=False):
+        if not core.fitz: QMessageBox.warning(self, "Apprentissage", "PyMuPDF n'est pas chargé."); return
+        self.release_previews(); QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            def prog(v, msg): self.statusBar().showMessage(f"Apprentissage : {msg}", 2000); QApplication.processEvents()
+            r = self.db.learn_from_existing(prog)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Apprentissage depuis les documents existants"); QMessageBox.warning(self, "Apprentissage", str(e)); return
+        QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Apprentissage", f"{r['learned']} document(s) ont servi à apprendre l'emplacement de la valeur finale" + (f" ; {r['sans_texte']} sans texte lisible (scan non converti) ou valeur introuvable dans le PDF." if r["sans_texte"] else ".") + "\n\nLes prochains imports la liront à cet endroit.")
+        if hasattr(self, "learn_lbl"): self.update_learn_summary()
+
+    def offer_learn_positions(self):
+        """Une seule fois : propose d'apprendre l'emplacement des valeurs finales depuis les documents deja classes."""
+        if str(self.settings.value("learn_pos_v1", "false")).lower() == "true": return
+        try:
+            n = self.db.conn.execute("SELECT COUNT(*) FROM documents WHERE status='classé' AND COALESCE(amount,'')<>''").fetchone()[0]
+            if n < 3 or self.db.learned_summary()["emplacements"]: return
+        except Exception: log_exception("Offre d'apprentissage"); return
+        self.settings.setValue("learn_pos_v1", "true")
+        if QMessageBox.question(self, "Apprentissage", f"Archiveo peut apprendre OÙ se trouve la valeur finale (salaire net, total...) dans vos {n} documents déjà classés, pour la relire au même endroit à chaque import.\n\nLancer l'apprentissage maintenant ? (quelques secondes ; aucune donnée n'est modifiée)") == QMessageBox.Yes: self.learn_existing(True)
 
     def open_clients(self):
         self.release_previews(); ClientsDialog(self, self.db).exec(); self.refresh()
@@ -4341,6 +4368,11 @@ class MainWindow(QMainWindow):
         v5.addWidget(label("Les documents sont rangés dans Bibliothèque / Rangement / Année (« Sans date » si la date est inconnue). Les fiches de paie sont rangées par destinataire : Rangement / Destinataire / Année (« Sans destinataire » si le nom n'est pas lu). Cette commande range d'un seul coup tous les documents déjà classés, supprime les dossiers devenus vides et crée un journal permettant d'annuler.", "muted"))
         r5 = QHBoxLayout(); b5 = QPushButton("📅 Ranger toute la bibliothèque"); b5.clicked.connect(lambda: self.reorganize_library(False)); b5u = QPushButton("↩ Annuler le dernier rangement"); b5u.setObjectName("secondary"); b5u.clicked.connect(self.undo_reorganize_library)
         r5.addWidget(b5); r5.addWidget(b5u); r5.addStretch(); v5.addLayout(r5); l.addWidget(c5)
+        c7 = card(); v7 = QVBoxLayout(c7); v7.addWidget(label("Apprentissage de la valeur finale (salaire net, totaux...)", "h2"))
+        t7 = label("Archiveo retient OÙ se trouve la valeur finale que vous validez ou corrigez (libellé, colonne et zone, par style et par émetteur) et la relit au même endroit, même si la ligne descend ou monte d'un mois à l'autre. Plus vous validez de documents sans correction, plus la lecture est sûre : elle est alors marquée « ✔ Lecture sûre » dans la fenêtre de rangement.", "muted"); t7.setWordWrap(True); v7.addWidget(t7)
+        self.learn_lbl = label("", "step"); v7.addWidget(self.learn_lbl)
+        b7 = QPushButton("🧠 Apprendre de mes documents déjà classés"); b7.clicked.connect(self.learn_existing); r7 = QHBoxLayout(); r7.addWidget(b7); r7.addStretch(); v7.addLayout(r7); l.addWidget(c7)
+        self.update_learn_summary()
         c6 = card(); v6 = QVBoxLayout(c6); v6.addWidget(label("Destinataires", "h2"))
         v6.addWidget(label("Regroupe les différentes écritures d'un même destinataire (par exemple « Clair DUPONT » et « DUPONT Claire »). Les fiches de paie sont déplacées dans le dossier du nom choisi.", "muted"))
         b6 = QPushButton("👥 Gérer les destinataires..."); b6.clicked.connect(self.open_clients); r6 = QHBoxLayout(); r6.addWidget(b6); r6.addStretch(); v6.addLayout(r6); l.addWidget(c6)
@@ -4919,6 +4951,10 @@ class MainWindow(QMainWindow):
                         ftext = a.get("date_text") or a.get("text", "")
                         self.db.record_field_feedback("amount", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("amount", ""), vals.get("amount", ""), "import")
                         self.db.record_field_feedback("client", did, a.get("template_id"), vals.get("issuer"), ftext, (a.get("fields") or {}).get("client", ""), (vals.get("fields") or {}).get("client", ""), "import")
+                        try:
+                            wp_ = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
+                            self.db.learn_field_position("amount", a, vals.get("amount"), wp_, a.get("template_id"), vals.get("issuer"), vals.get("doc_type"))
+                        except Exception: log_exception("Apprentissage de l'emplacement de la valeur finale")
                         self.db.record_field_feedback("number", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("number", ""), vals.get("number", ""), "import")
                         self.db.record_field_feedback("issuer", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("issuer", ""), vals.get("issuer", ""), "import")
                         self.db.detect_reminders(did)

@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.12 (26/12/2026)
+- Apprentissage de l'emplacement de la valeur finale (libellé, colonne, zone) par style et par émetteur : relecture au même endroit, confiance croissante (« ✔ Lecture sûre »), désapprentissage en cas d'erreur, amorçage depuis les documents déjà classés ; « salaire net » reconnu comme libellé.
 ## 13.11 (26/12/2026)
 - Mises à jour : release permanente « maj » (update.json à adresse stable) ; Archiveo lit « maj », la liste des releases et « latest » puis garde la plus haute version ; publication et diagnostic mis à jour.
 ## 13.10 (26/12/2026)

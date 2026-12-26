@@ -1,11 +1,20 @@
-# Archiveo 13.11
+# Archiveo 13.12
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.11.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.12.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.12 (26/12/2026) : le logiciel apprend où est le salaire net
+- **Principe** : chaque fois que vous validez ou corrigez la valeur finale d'un document (fiche de paie, facture...), Archiveo retrouve où elle est écrite dans le PDF et retient : le **libellé** à gauche (« net à payer avant impôt »), le **rang de la colonne** (le cumul vient après) et la **zone**. Les lectures suivantes se font à cet endroit.
+- **Résistant aux décalages** : la ligne est retrouvée par son libellé (même si elle descend ou monte d'un mois à l'autre, ou si le nombre de lignes change) ; la zone départage quand le libellé apparaît deux fois. Les nombres à virgule sont lus même coupés en plusieurs mots (« 2 », « 100,00 »). Le net imposable, le brut ou un taux ne sont pas pris pour le net.
+- **Confiance qui monte** : la fenêtre de rangement indique « Emplacement appris : libellé + zone ; 6 confirmation(s), lu juste 6 fois sur 6 », puis **« ✔ Lecture sûre »** après quatre lectures justes d'affilée. Une lecture fausse retire une confirmation et remet la série à zéro (le logiciel se réajuste si la mise en page change).
+- **Portées** : par style reconnu **et** par émetteur + type de document (fonctionne même sans style mémorisé).
+- **Amorçage immédiat** : Plus > Outils > « 🧠 Apprendre de mes documents déjà classés » (proposé une fois au lancement) apprend l'emplacement depuis toute votre bibliothèque ; les corrections de valeur finale sur un document déjà classé apprennent aussi.
+- Une zone dessinée à la main (« Sélectionner sur le PDF » mémorisée) garde la priorité. Les PDF sans texte (scans non convertis) ne peuvent pas apprendre : l'OCR d'Archiveo crée le texte nécessaire à l'import.
+- Tests : 68. Limite : la lecture réelle de PDF (PyMuPDF) n'a pas pu être essayée ici : l'apprentissage est testé sur des pages simulées (mots et positions).
 
 ## Version 13.11 (26/12/2026) : toujours la dernière version, quelle que soit l'étiquette « Latest »
 - **Problème** : « Latest » (GitHub) peut rester sur une ancienne release (13.2) : un Archiveo qui lit seulement cette adresse propose toujours la 13.2.

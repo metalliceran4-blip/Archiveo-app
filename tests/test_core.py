@@ -800,5 +800,121 @@ class TestPaieParDestinataire(unittest.TestCase):
             self.assertEqual(Path(row["stored_path"]).parent.parent.name, "Sans destinataire")
 
 
+class _FakePage:
+    """Page PDF minimale (mots + dimensions) : l'apprentissage de position ne depend que de page.get_text('words') et page.rect."""
+    def __init__(self, rows):
+        self.rect = types.SimpleNamespace(x0=0.0, y0=0.0, x1=600.0, y1=800.0)
+        self.words = []
+        for y, cells in rows:
+            for x, txt in cells:
+                self.words.append((float(x), float(y), float(x) + 6.0 * len(txt), float(y) + 10.0, txt, 0, 0, 0))
+
+    def get_text(self, mode="text", **kw):
+        return self.words if mode == "words" else " ".join(w[4] for w in self.words)
+
+
+class _FakeDoc(list):
+    def close(self):
+        pass
+
+
+def _bulletin(net, y_net=700, brut="2 800,00", imposable="2 300,00"):
+    """Fiche de paie fictive : le net a payer est dans un tableau (libelle a gauche, montants a droite, colonne du cumul apres)."""
+    return _FakeDoc([_FakePage([
+        (40, [(50, "BULLETIN"), (120, "DE"), (140, "PAIE")]),
+        (200, [(50, "Taux"), (200, "7,30"), (300, "Base"), (350, "1 500,00")]),
+        (y_net - 40, [(50, "TOTAL"), (110, "BRUT"), (470, "2"), (480, "800,00") if brut == "2 800,00" else (470, brut)]),
+        (y_net - 20, [(50, "NET"), (80, "IMPOSABLE"), (470, imposable.split()[0]), (482, imposable.split()[1])]),
+        (y_net, [(50, "NET"), (80, "A"), (95, "PAYER"), (130, "AVANT"), (170, "IMPOT"), (470, net.split()[0]), (482, net.split()[1]), (540, "27 900,00")]),
+    ])])
+
+
+class TestApprentissageEmplacement(unittest.TestCase):
+    """13.12 : le logiciel apprend OU est la valeur finale (salaire net) et la relit au meme endroit, meme si la ligne descend ou monte."""
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        self.db = K.Database()
+        self.old_fitz = K.fitz
+        self.docs = {}
+        K.fitz = types.SimpleNamespace(open=lambda p: self.docs[str(p)])
+        K.LEARNED_ZONES, K.LEARNED_STATS = {}, {}
+
+    def tearDown(self):
+        K.fitz = self.old_fitz
+        K.LEARNED_ZONES, K.LEARNED_STATS = {}, {}
+
+    def _pdf(self, name, doc):
+        p = K.DIRS["tmp"] / name
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"%PDF")
+        self.docs[str(p)] = doc
+        return p
+
+    def test_localisation_du_net_a_payer(self):
+        hits = K.locate_value(_bulletin("2 100,00"), "2 100,00")
+        self.assertEqual(hits[0]["label"], "net a payer avant impot")                  # libelle lu a gauche du montant
+        self.assertEqual(hits[0]["col"], 0)                                           # premiere colonne de montants de la ligne (le cumul vient apres)
+        self.assertGreater(hits[0]["score"], 4)
+        brut = K.locate_value(_bulletin("2 100,00"), "2 800,00")
+        self.assertLess(brut[0]["score"], hits[0]["score"])                           # le brut est moins probable que le net
+
+    def test_apprend_puis_relit_au_meme_endroit(self):
+        a1 = self._pdf("a1.pdf", _bulletin("2 100,00"))
+        r = self.db.learn_field_position("amount", {}, "2 100,00", a1, None, "ACME SAS", "Fiche de paie")
+        self.assertTrue(r["learned"])
+        self.db.learn_field_position("amount", {}, "2 120,40", self._pdf("a2.pdf", _bulletin("2 120,40")), None, "ACME SAS", "Fiche de paie")
+        self.db.refresh_learned()
+        scopes = K.zone_scopes(None, "ACME SAS", "Fiche de paie")
+        votes = K.LEARNED_ZONES[scopes[0]]["amount"]
+        self.assertEqual(len(votes), 1)                                                # meme libelle : une seule position, 2 confirmations
+        self.assertEqual(votes[0]["votes"], 2)
+        # nouveau mois : le net est plus bas dans la page et a un autre montant
+        lr = K.read_learned_amount(_bulletin("2 187,35", y_net=735), scopes)
+        self.assertEqual(lr["value"], "2 187,35")
+        self.assertNotEqual(lr["value"], "2 300,00")                                   # pas le net imposable
+        self.assertIn("libellé", lr["method"])
+
+    def test_confiance_et_desapprentissage(self):
+        a1 = self._pdf("b1.pdf", _bulletin("2 100,00"))
+        for i in range(5):
+            self.db.learn_field_position("amount", {}, "2 100,00", a1, None, "ACME SAS", "Fiche de paie", bootstrap=True)
+        self.db.refresh_learned()
+        sc = K.zone_scopes(None, "ACME SAS", "Fiche de paie")[0]
+        lr = K.read_learned_amount(_bulletin("2 150,00"), [sc])
+        self.assertEqual(lr["votes"], 5)
+        for _ in range(5):                                                              # 5 documents valides sans correction : lecture sure
+            self.db.learn_field_position("amount", {"learned_amount": dict(lr)}, "2 150,00", a1 if False else self._pdf("b2.pdf", _bulletin("2 150,00")), None, "ACME SAS", "Fiche de paie")
+        self.db.refresh_learned()
+        self.assertEqual(K.LEARNED_STATS[(sc, "amount")]["ok"], 5)
+        lr2 = K.read_learned_amount(_bulletin("2 150,00"), [sc])
+        self.assertTrue(lr2["sure"])
+        self.assertIn("Lecture sûre", lr2["reason"])
+        # une erreur : la serie retombe a 0, la confirmation fautive est retiree
+        bad = dict(lr2, value="1 111,11")
+        res = self.db.learn_field_position("amount", {"learned_amount": bad}, "2 150,00", self._pdf("b3.pdf", _bulletin("2 150,00")), None, "ACME SAS", "Fiche de paie")
+        self.assertFalse(res["ok"])
+        self.db.refresh_learned()
+        self.assertEqual(K.LEARNED_STATS[(sc, "amount")]["streak"], 0)
+        self.assertFalse(K.read_learned_amount(_bulletin("2 150,00"), [sc])["sure"])
+
+    def test_amorcage_depuis_les_documents_existants(self):
+        for i, net in enumerate(("2 100,00", "2 120,40", "2 090,10")):
+            p = self._pdf(f"c{i}.pdf", _bulletin(net))
+            self.db.conn.execute("INSERT INTO documents(title,issuer,doc_type,amount,stored_path,status,sha256,imported_at) VALUES (?,?,?,?,?,'classé',?,'2026-12-01')", (f"paie{i}", "ACME SAS", "Fiche de paie", net, str(p), f"s{i}"))
+        self.db.conn.commit()
+        out = self.db.learn_from_existing()
+        self.assertEqual((out["docs"], out["learned"]), (3, 3))
+        self.assertEqual(self.db.learned_summary()["confirmations"], 3 * 1)           # 1 vote par document pour la portee « emetteur »
+        lr = K.read_learned_amount(_bulletin("2 222,22", y_net=690), K.zone_scopes(None, "ACME SAS", "Fiche de paie"))
+        self.assertEqual(lr["value"], "2 222,22")
+
+    def test_pdf_sans_texte_ne_plante_pas(self):
+        vide = _FakeDoc([_FakePage([])])
+        r = self.db.learn_field_position("amount", {}, "2 100,00", self._pdf("v.pdf", vide), None, "ACME SAS", "Fiche de paie", bootstrap=True)
+        self.assertFalse(r["learned"])
+        self.assertIsNone(K.read_learned_amount(vide, ["i:acme sas|fiche de paie"]))
+
+
 if __name__ == "__main__":
     unittest.main()

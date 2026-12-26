@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.11 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.12 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.11"
+APP_VERSION = "13.12"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -1207,9 +1207,9 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
             res["number"] = zn
         za = clean(fields.get("montant") or "")
         if za and _amount_float(za) is not None:
-            res["amount"] = za
+            res["amount"] = za; res["amount_zone"] = True
         elif za and amount_from_text(za):
-            res["amount"] = amount_from_text(za)          # zone de style lue par un vieux scan : « 5S,OO » -> 55,00
+            res["amount"] = amount_from_text(za); res["amount_zone"] = True          # zone de style lue par un vieux scan : « 5S,OO » -> 55,00
         order = ("periode", "date") if best.get("date_pref") == "periode" else ("date", "periode")
         try:
             seen_dates = {x["iso"]: x for x in find_dates(dtext, period_end_bonus=5.0 if res["doc_type"] in ("Relevé bancaire", "Fiche de paie") else 0.0) if x["iso"]}
@@ -1296,6 +1296,20 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
                 res["client_reason"] = ("Client déjà connu" if top["source"] == "connu" else f"Lu après « {top['label']} »" + (" (libellé appris)" if top["hint"] else "") if top["source"] == "libelle" else "Lu dans le bloc d'adresse" if top["source"] == "adresse" else "Lu après la civilité")
     except Exception:
         log_exception("Valeur finale / client")
+    try:
+        if LEARNED_ZONES and not res.get("amount_zone"):
+            lr = read_learned_amount(doc, zone_scopes(res.get("template_id"), res.get("issuer"), res.get("doc_type")))
+            if lr:
+                prev = res.get("amount") or ""
+                res["learned_amount"] = lr
+                if prev and not _same_amount(prev, lr["value"]):
+                    res["amount_alts"] = [prev] + [x for x in res.get("amount_alts", []) if not _same_amount(x, prev)]
+                res["amount"] = lr["value"]
+                res["amount_cands"] = [{"value": lr["value"], "label": "emplacement appris"}] + [x for x in res.get("amount_cands", []) if not _same_amount(x["value"], lr["value"])]
+                res["amount_weak"] = not lr["sure"] and lr["votes"] < 2 and not lr["agree"]
+                res["amount_reason"] = lr["reason"]
+    except Exception:
+        log_exception("Emplacement appris de la valeur finale")
     res.setdefault("fields", {})
     if res.get("client") and not res["fields"].get("client"):
         res["fields"]["client"] = res["client"]
@@ -1513,6 +1527,10 @@ class Database:
             ISSUER_ALIAS = {r[0]: r[1] for r in self.conn.execute("SELECT alias, canonical FROM issuer_alias")}
         except Exception:
             log_exception("Libelles appris")
+        try:
+            self.refresh_learned()
+        except Exception:
+            log_exception("Emplacements appris")
         for t in self.conn.execute("SELECT * FROM templates ORDER BY name"):
             d = dict(t)
             d["zones"] = [dict(z) for z in self.conn.execute("SELECT * FROM zones WHERE template_id=?", (t["id"],))]
@@ -2915,6 +2933,8 @@ def watch_candidates(folder, seen, min_age=6):
 def ensure_extras(conn):
     c = conn
     c.execute("CREATE TABLE IF NOT EXISTS client_aliases (alias_key TEXT PRIMARY KEY, canonical TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS zone_votes (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT, field TEXT, page INTEGER, x0 REAL, y0 REAL, x1 REAL, y1 REAL, label TEXT, col INTEGER DEFAULT 0, votes INTEGER DEFAULT 1, updated TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS zone_stats (scope TEXT, field TEXT, ok INTEGER DEFAULT 0, ko INTEGER DEFAULT 0, streak INTEGER DEFAULT 0, last TEXT, PRIMARY KEY(scope, field))")
     c.execute("CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, color TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS doc_tags (doc_id INTEGER, tag_id INTEGER, PRIMARY KEY(doc_id, tag_id))")
     c.execute("CREATE TABLE IF NOT EXISTS field_defs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, ftype TEXT DEFAULT 'texte')")
@@ -4806,7 +4826,7 @@ def find_numbers(text):
 _AMT = r"(-?\d{1,3}(?:[ \u00a0.]\d{3})+[,.]\d{2}|-?\d+[,.]\d{2})"
 import types
 _AMT_KEYS = (
-    (re.compile(r"net a payer"), 10.0), (re.compile(r"net a percevoir|net a verser|salaire net a payer"), 9.5), (re.compile(r"total ttc|montant ttc|total t\.t\.c|montant total ttc"), 10.0), (re.compile(r"total a payer|montant a payer|a regler|somme a payer|reste a payer"), 9.0),
+    (re.compile(r"net a payer"), 10.0), (re.compile(r"net a percevoir|net a verser|salaire net a payer"), 9.5), (re.compile(r"salaire net|net verse"), 9.0), (re.compile(r"total ttc|montant ttc|total t\.t\.c|montant total ttc"), 10.0), (re.compile(r"total a payer|montant a payer|a regler|somme a payer|reste a payer"), 9.0),
     (re.compile(r"nouveau solde|solde de cloture|solde au|solde fin|solde crediteur|solde debiteur|solde du compte"), 8.5), (re.compile(r"net paye"), 8.0),
     (re.compile(r"total general|total facture|total de la facture|montant de la facture|montant facture|montant total"), 7.5), (re.compile(r"\bttc\b"), 6.0), (re.compile(r"\btotal\b"), 5.5),
     (re.compile(r"\bmontant\b"), 4.5), (re.compile(r"\bsolde\b"), 4.5),
@@ -5756,6 +5776,13 @@ def correct_doc_field(self, doc_id, field, value, source="correction"):
         value = amount_from_text(value) or value
         old = d["amount"] or ""
         self.conn.execute("UPDATE documents SET amount=? WHERE id=?", (value, doc_id))
+        try:
+            sp = self.conn.execute("SELECT stored_path, doc_type, issuer, template_id FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if sp and sp["stored_path"]:
+                self.learn_field_position("amount", {}, value, sp["stored_path"], sp["template_id"], sp["issuer"], sp["doc_type"], bootstrap=True)
+                self.refresh_learned()
+        except Exception:
+            log_exception("Apprentissage apres correction de la valeur finale")
     elif field == "number":
         old = d["number"] or ""
         self.conn.execute("UPDATE documents SET number=? WHERE id=?", (value, doc_id))
@@ -6819,3 +6846,248 @@ def rename_client(self, olds, new, remember=True, progress=None):
     self.log_action("destinataire", None, f"{len(ids)} document(s) : {', '.join(sorted(set(olds)))} -> {new}")
     log(f"Destinataires fusionnes : {sorted(set(olds))} -> {new} ({len(ids)} document(s), {rel['moved']} fichier(s) deplace(s))")
     return {"docs": len(ids), "moved": rel["moved"], "errors": rel["errors"]}
+
+
+# ================================================================== 13.12 : APPRENTISSAGE DE L'EMPLACEMENT DE LA VALEUR FINALE (salaire net des fiches de paie...)
+LEARNED_ZONES = {}      # scope -> {champ: [votes]}   (charge par Database.refresh_learned)
+LEARNED_STATS = {}      # (scope, champ) -> {'ok','ko','streak'}
+_AMT_TOKEN = re.compile(r"-?\d{1,3}(?: \d{3})+[,.]\d{2}|-?\d+[,.]\d{2}")
+
+
+def zone_scopes(template_id, issuer, doc_type):
+    """Portees de l'apprentissage : le style reconnu (t12) et/ou l'emetteur + le type (i:employeur|fiche de paie)."""
+    out = []
+    if template_id:
+        out.append(f"t{int(template_id)}")
+    if issuer:
+        out.append("i:" + fold(issuer)[:30] + "|" + fold(doc_type or "")[:20])
+    return out
+
+
+def _page_rows(page):
+    """Mots d'une page regroupes par ligne visuelle (cellules d'un tableau comprises) : [[(x0, y0, x1, y1, texte)...]], coordonnees 0..1, de gauche a droite."""
+    r = page.rect
+    W, H = (r.x1 - r.x0) or 1.0, (r.y1 - r.y0) or 1.0
+    words = []
+    for w in page.get_text("words") or []:
+        t = str(w[4]).strip()
+        if t:
+            words.append(((w[0] - r.x0) / W, (w[1] - r.y0) / H, (w[2] - r.x0) / W, (w[3] - r.y0) / H, t))
+    words.sort(key=lambda w: ((w[1] + w[3]) / 2, w[0]))
+    rows = []
+    for w in words:
+        yc, h = (w[1] + w[3]) / 2, max(1e-4, w[3] - w[1])
+        if rows and abs(yc - rows[-1]["yc"]) <= 0.55 * max(h, rows[-1]["h"]):
+            rw = rows[-1]; rw["w"].append(w); rw["yc"] = sum((x[1] + x[3]) / 2 for x in rw["w"]) / len(rw["w"]); rw["h"] = max(rw["h"], h)
+        else:
+            rows.append({"yc": yc, "h": h, "w": [w]})
+    return [sorted(rw["w"], key=lambda w: w[0]) for rw in rows]
+
+
+def _row_amounts(row):
+    """Montants d'une ligne (« 2 100,00 » peut etre coupe en plusieurs mots) : [{'value','i0','i1','rect'}]."""
+    out, i = [], 0
+    while i < len(row):
+        hit = None
+        for k in (3, 2, 1):
+            if i + k > len(row):
+                continue
+            joined = " ".join(w[4] for w in row[i:i + k]).replace("\u00a0", " ").replace("€", "").strip()
+            if _AMT_TOKEN.fullmatch(joined) and _fmt_amount(joined):
+                seg = row[i:i + k]
+                hit = {"value": _fmt_amount(joined), "i0": i, "i1": i + k - 1, "rect": (min(w[0] for w in seg), min(w[1] for w in seg), max(w[2] for w in seg), max(w[3] for w in seg))}
+                break
+        if hit:
+            out.append(hit); i = hit["i1"] + 1
+        else:
+            i += 1
+    return out
+
+
+def _row_label(row, i0):
+    """Mots (lettres seulement) a gauche d'un montant, jusqu'au premier nombre : « net a payer avant impot sur le revenu »."""
+    toks = []
+    for w in reversed(row[:i0]):
+        f = re.sub(r"[^a-z]", "", fold(w[4]))
+        if not f:
+            if re.search(r"\d", w[4]):
+                break
+            continue
+        toks.append(f)
+        if len(toks) >= 8:
+            break
+    return " ".join(reversed(toks))
+
+
+def locate_value(doc, value, max_pages=6):
+    """Positions d'un montant dans un PDF (calque de texte) : [{'page','rect','label','col','score'}], meilleures d'abord. Le libelle et le rang de la colonne servent a le retrouver meme si la ligne bouge."""
+    hits = []
+    for pno in range(min(len(doc), max_pages)):
+        for row in _page_rows(doc[pno]):
+            ams = _row_amounts(row)
+            for col, a_ in enumerate(ams):
+                if not _same_amount(a_["value"], value):
+                    continue
+                lab = _row_label(row, a_["i0"])
+                score = 0.0
+                score += 3 if re.search(r"\bnet\b", lab) else 0
+                score += 2 if re.search(r"pay|percev|verse", lab) else 0
+                score -= 2 if re.search(r"imposable|brut|cotis|total|charge|taux|base|social|patron", lab) else 0
+                score += 0.5 if a_["rect"][1] > 0.5 else 0
+                score += 0.5 if pno == 0 else 0
+                hits.append({"page": pno, "rect": a_["rect"], "label": lab, "col": col, "score": score})
+    return sorted(hits, key=lambda h: -h["score"])
+
+
+def _read_vote(doc, v):
+    """Relit une valeur a l'emplacement appris v : (valeur par le libelle, valeurs par le libelle si plusieurs lignes, valeur par la zone)."""
+    if not (0 <= int(v["page"]) < len(doc)):
+        return None, [], None
+    rows = _page_rows(doc[int(v["page"])])
+    by_label = []
+    need = (v.get("label") or "").split()[-4:]
+    if need:
+        for row in rows:
+            toks = [(re.sub(r"[^a-z]", "", fold(w[4])), i) for i, w in enumerate(row)]
+            toks = [(t, i) for t, i in toks if t]
+            for s in range(len(toks) - len(need) + 1):
+                if all(difflib.SequenceMatcher(None, toks[s + j][0], need[j]).ratio() >= 0.84 for j in range(len(need))):
+                    last = toks[s + len(need) - 1][1]
+                    ams = [a_ for a_ in _row_amounts(row) if a_["i0"] > last]
+                    if ams:
+                        by_label.append(ams[min(int(v.get("col") or 0), len(ams) - 1)]["value"])
+                    break
+    zone = None
+    mx, my = 0.012, 0.004
+    inside = []
+    for row in rows:
+        seg = [w for w in row if v["x0"] - mx <= (w[0] + w[2]) / 2 <= v["x1"] + mx and v["y0"] - my <= (w[1] + w[3]) / 2 <= v["y1"] + my]
+        if seg:
+            inside += seg
+    if inside:
+        ams = _row_amounts(sorted(inside, key=lambda w: w[0]))
+        zone = ams[0]["value"] if ams else None
+    return (by_label[0] if len(by_label) == 1 else None), by_label, zone
+
+
+def read_learned_amount(doc, scopes):
+    """Valeur finale lue a l'emplacement appris pour ce style / cet emetteur. Combine le libelle (resiste aux lignes qui bougent) et la zone (leve les doublons de libelle)."""
+    for sc in scopes:
+        votes = sorted(LEARNED_ZONES.get(sc, {}).get("amount", []), key=lambda v: -v["votes"])[:3]
+        for v in votes:
+            only, many, zone = _read_vote(doc, v)
+            value, method, agree = None, "", False
+            if zone and any(_same_amount(zone, x) for x in many):
+                value, method, agree = zone, "libellé + zone", True
+            elif only:
+                value, method = only, "libellé « " + (v.get("label") or "") + " »"
+                agree = bool(zone and _same_amount(zone, only))
+            elif zone:
+                value, method = zone, "zone"
+            elif many:
+                value, method = many[0], "libellé (première ligne)"
+            if not value:
+                continue
+            st = LEARNED_STATS.get((sc, "amount"), {"ok": 0, "ko": 0, "streak": 0})
+            sure = st["ok"] >= 4 and st["streak"] >= 4 and (agree or v["votes"] >= 6)
+            n = st["ok"] + st["ko"]
+            reason = ("✔ Lecture sûre : " if sure else "Emplacement appris : ") + f"{method} ; {v['votes']} confirmation(s)" + (f", lu juste {st['ok']} fois sur {n}" if n else "")
+            return {"value": value, "method": method, "votes": v["votes"], "agree": agree, "sure": sure, "scope": sc, "vote_id": v.get("id"), "reason": reason, "ok": st["ok"], "ko": st["ko"]}
+    return None
+
+
+@_ext
+def refresh_learned(self):
+    """Charge en memoire les emplacements appris (appele avant chaque import : les lectures se font hors du fil principal)."""
+    global LEARNED_ZONES, LEARNED_STATS
+    zones = {}
+    for r in self.conn.execute("SELECT * FROM zone_votes WHERE votes>0"):
+        zones.setdefault(r["scope"], {}).setdefault(r["field"], []).append(dict(r))
+    LEARNED_ZONES = zones
+    LEARNED_STATS = {(r["scope"], r["field"]): {"ok": r["ok"], "ko": r["ko"], "streak": r["streak"]} for r in self.conn.execute("SELECT * FROM zone_stats")}
+
+
+@_ext
+def _vote_position(self, scope, field, hit):
+    x0, y0, x1, y1 = hit["rect"]
+    pad_x, pad_y = 0.006, 0.002
+    box = (max(0.0, x0 - pad_x), max(0.0, y0 - pad_y), min(1.0, x1 + pad_x), min(1.0, y1 + pad_y))
+    now = datetime.now().isoformat(timespec="seconds")
+    for r in self.conn.execute("SELECT * FROM zone_votes WHERE scope=? AND field=? AND page=?", (scope, field, hit["page"])).fetchall():
+        same_label = bool(hit["label"]) and fold(r["label"] or "") == fold(hit["label"])
+        close = abs((r["x0"] + r["x1"]) / 2 - (box[0] + box[2]) / 2) < 0.04 and abs((r["y0"] + r["y1"]) / 2 - (box[1] + box[3]) / 2) < 0.02
+        if same_label or (close and not (r["label"] and hit["label"])):
+            w = r["votes"]
+            newbox = tuple((o * w + n) / (w + 1) for o, n in zip((r["x0"], r["y0"], r["x1"], r["y1"]), box)) if close else box
+            self.conn.execute("UPDATE zone_votes SET x0=?, y0=?, x1=?, y1=?, label=?, col=?, votes=votes+1, updated=? WHERE id=?", (*newbox, hit["label"] or r["label"], hit["col"], now, r["id"]))
+            return
+    self.conn.execute("INSERT INTO zone_votes(scope, field, page, x0, y0, x1, y1, label, col, votes, updated) VALUES (?,?,?,?,?,?,?,?,?,1,?)", (scope, field, hit["page"], *box, hit["label"], hit["col"], now))
+
+
+@_ext
+def learn_field_position(self, field, a, value, doc_path, template_id=None, issuer="", doc_type="", bootstrap=False):
+    """Apprend OU se trouve la valeur finale validee (ou corrigee) dans le PDF : libelle, colonne et zone, par style et par emetteur. Retourne {'learned','ok'}.
+    Hors amorcage, compare aussi la lecture apprise de l'analyse a la valeur finale : succes / echec comptent pour la confiance (et un echec retire une confirmation)."""
+    out = {"learned": False, "ok": None}
+    value = (value or "").strip()
+    if field != "amount" or not value or fitz is None or not doc_path or not Path(str(doc_path)).exists():
+        return out
+    scopes = zone_scopes(template_id or (a or {}).get("template_id"), issuer or (a or {}).get("issuer"), doc_type or (a or {}).get("doc_type"))
+    lr = (a or {}).get("learned_amount") if not bootstrap else None
+    now = datetime.now().isoformat(timespec="seconds")
+    if lr:
+        ok = _same_amount(lr["value"], value)
+        out["ok"] = ok
+        self.conn.execute("INSERT OR IGNORE INTO zone_stats(scope, field) VALUES (?,?)", (lr["scope"], field))
+        if ok:
+            self.conn.execute("UPDATE zone_stats SET ok=ok+1, streak=streak+1, last=? WHERE scope=? AND field=?", (now, lr["scope"], field))
+        else:
+            self.conn.execute("UPDATE zone_stats SET ko=ko+1, streak=0, last=? WHERE scope=? AND field=?", (now, lr["scope"], field))
+            if lr.get("vote_id"):
+                self.conn.execute("UPDATE zone_votes SET votes=votes-1 WHERE id=?", (lr["vote_id"],))
+                self.conn.execute("DELETE FROM zone_votes WHERE id=? AND votes<=0", (lr["vote_id"],))
+    try:
+        d = fitz.open(str(doc_path))
+        try:
+            hits = locate_value(d, value)
+        finally:
+            d.close()
+    except Exception:
+        log_exception("Recherche de la valeur finale dans le PDF"); hits = []
+    if hits and scopes:
+        for sc in scopes:
+            self._vote_position(sc, field, hits[0])
+        out["learned"] = True
+        if not bootstrap:
+            log(f"Emplacement appris : {field}={value} page {hits[0]['page'] + 1}, libelle « {hits[0]['label']} », colonne {hits[0]['col']} ({', '.join(scopes)})")
+    self.conn.commit()
+    return out
+
+
+@_ext
+def learn_from_existing(self, progress=None, limit=None):
+    """Amorcage : apprend l'emplacement de la valeur finale de tous les documents deja classes (PDF avec texte). Retourne {'docs','learned','sans_texte'}."""
+    rows = self.conn.execute("SELECT id, amount, issuer, doc_type, template_id, stored_path FROM documents WHERE status='classé' AND COALESCE(amount,'')<>'' AND COALESCE(stored_path,'')<>'' ORDER BY id DESC").fetchall()
+    if limit:
+        rows = rows[:limit]
+    out = {"docs": 0, "learned": 0, "sans_texte": 0}
+    for k, r in enumerate(rows):
+        if not Path(r["stored_path"]).exists():
+            continue
+        out["docs"] += 1
+        res = self.learn_field_position("amount", {}, r["amount"], r["stored_path"], r["template_id"], r["issuer"], r["doc_type"], bootstrap=True)
+        out["learned" if res["learned"] else "sans_texte"] += 1
+        if progress and k % 10 == 0:
+            progress(int(k * 100 / max(1, len(rows))), f"{k + 1}/{len(rows)} documents")
+    self.conn.commit()
+    self.refresh_learned()
+    log(f"Apprentissage depuis les documents existants : {out}")
+    return out
+
+
+@_ext
+def learned_summary(self):
+    """Resume pour l'ecran Outils : emplacements appris, lectures justes / fausses."""
+    n = self.conn.execute("SELECT COUNT(*), COALESCE(SUM(votes),0) FROM zone_votes").fetchone()
+    s = self.conn.execute("SELECT COALESCE(SUM(ok),0), COALESCE(SUM(ko),0) FROM zone_stats").fetchone()
+    return {"emplacements": n[0], "confirmations": n[1], "ok": s[0], "ko": s[1]}
