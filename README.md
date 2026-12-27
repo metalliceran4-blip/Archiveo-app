@@ -1,11 +1,18 @@
-# Archiveo 13.16
+# Archiveo 13.17
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.16.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.17.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.17 (27/12/2026) : zoom dans l'éditeur de zones, styles connus plus lisibles
+- **Zoom dans l'éditeur de zones** (création, modification d'un style, assistant de style, correction d'un champ) : boutons **🔍 −**, **🔍 +**, **Ajuster**, **×2**, **×4** avec le pourcentage ; **molette** = zoom sous le curseur ; **clic droit ou molette enfoncée** = déplacer la page ; clic gauche = dessiner. L'image est **re-rendue plus nette** en zoomant (110, puis 200, puis 300 dpi) sans changer les coordonnées des zones. **🎯 Zoomer sur la zone sélectionnée** (ou double-clic dans la liste) cadre la zone, change de page si besoin, et l'épaissit sur la page.
+- **Page « Styles de documents connus »** : liste plus lisible (grandes vignettes de logo, 3 lignes par style : nom ; type → rangement | émetteur ; nombre de documents, zones, étiquettes, confirmations), **filtre** (nom, type, rangement, émetteur) et, à droite, l'**aperçu du style** : un de ses documents avec ses zones coloriées et légendées, zoomable, plus ses caractéristiques (émetteur imposé, date prioritaire, mots repères, confirmations).
+- **« Rattacher à un style connu » et « Style proche »** : le style choisi (ou proposé) s'affiche à côté du document avec ses zones, zoomable, pour comparer d'un coup d'œil.
+- **Aperçus de documents** (partout) : **Ctrl + molette** zoome, glisser avec le clic gauche déplace la page, zoom jusqu'à 600 %.
+- Tests : 79.
 
 ## Version 13.16 (27/12/2026) : faire évoluer un style connu et l'enseigner
 - **✎ Modifier le style...** (page Styles ; aussi par double-clic) : renommer, changer le type et le rangement par défaut, les mots repères, l'**émetteur imposé** et la **date lue en priorité** (date du document ou période). Les zones existantes s'affichent sur un document exemple (un de vos documents déjà classés sous ce style, ou un autre PDF au choix) : supprimez une zone puis redessinez-la, ajoutez-en. Les logos et zones inchangés sont conservés. « Enregistrer » met aussi à jour la **mise en page reconnue** du style avec ce document : le style évolue sans repartir de zéro.

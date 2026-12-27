@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.16 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.17 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -18,7 +18,7 @@ def _crash(exc_type, exc, tb):
 sys.excepthook = _crash
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal, QRectF, QUrl, QSettings, QSize, QTimer, QObject
+    from PySide6.QtCore import Qt, QThread, Signal, QRectF, QUrl, QSettings, QSize, QTimer, QObject, QEvent
     from PySide6.QtGui import QIcon, QPixmap, QImage, QPainter, QColor, QPen, QBrush, QFont, QDesktopServices, QPainterPath
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit, QComboBox,
@@ -33,6 +33,7 @@ except Exception:
 
 fitz = core.fitz
 Database = core.Database
+fold_text = core.fold
 SOURCE_URL = "https://www.service-public.gouv.fr/particuliers/vosdroits/F19134"
 
 THEMES = {
@@ -411,43 +412,99 @@ class FinishWorker(QThread):
 
 
 class ZoneView(QGraphicsView):
+    """Vue d'une page pour dessiner des zones : molette = zoom sous le curseur, clic droit / molette enfoncee = deplacer, clic gauche = dessiner (ou deplacer si lecture seule)."""
     drawn = Signal(QRectF)
+    zoomed = Signal(float)
 
-    def __init__(self, scene):
-        super().__init__(scene); self.setRenderHint(QPainter.Antialiasing); self.start = self.rubber = None; self.setCursor(Qt.CrossCursor)
+    def __init__(self, scene, readonly=False):
+        super().__init__(scene); self.setRenderHint(QPainter.Antialiasing); self.setRenderHint(QPainter.SmoothPixmapTransform)
+        self.start = self.rubber = self.pan_from = None; self.readonly = readonly
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse); self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        if readonly: self.setDragMode(QGraphicsView.ScrollHandDrag)
+        else: self.setCursor(Qt.CrossCursor)
+
+    def _fit_scale(self):
+        """Echelle qui fait tenir toute la page dans la vue (100 % = page entiere)."""
+        r, vp = self.scene().sceneRect(), self.viewport()
+        if r.width() <= 0 or r.height() <= 0 or vp.width() <= 0 or vp.height() <= 0: return 1.0
+        return min(vp.width() / r.width(), vp.height() / r.height()) or 1.0
+
+    def rel_zoom(self):
+        return self.transform().m11() / self._fit_scale()
+
+    def fit(self):
+        r = self.scene().sceneRect()
+        if r.isEmpty(): return
+        self.fitInView(r, Qt.KeepAspectRatio); self.zoomed.emit(self.rel_zoom())
+
+    def zoom_by(self, f):
+        cur = self.rel_zoom(); new = max(0.5, min(16.0, cur * f)); f = new / cur
+        if abs(f - 1.0) < 1e-6: return
+        self.scale(f, f); self.zoomed.emit(self.rel_zoom())
+
+    def zoom_set(self, rel):
+        self.zoom_by(rel / self.rel_zoom())
+
+    def zoom_to_rect(self, r, margin=40):
+        """Cadre une zone (coordonnees de la scene) avec une marge."""
+        self.fitInView(r.adjusted(-margin, -margin, margin, margin), Qt.KeepAspectRatio)
+        z = self.rel_zoom()
+        if z > 16.0: self.zoom_by(16.0 / z)
+        self.zoomed.emit(self.rel_zoom())
 
     def mousePressEvent(self, e):
+        if e.button() in (Qt.RightButton, Qt.MiddleButton):
+            self.pan_from = e.position().toPoint(); self.setCursor(Qt.ClosedHandCursor); return
+        if self.readonly: return super().mousePressEvent(e)
         if e.button() == Qt.LeftButton:
             self.start = self.mapToScene(e.position().toPoint()); self.rubber = QGraphicsRectItem()
             self.rubber.setPen(QPen(QColor("#111"), 1.5, Qt.DashLine)); self.scene().addItem(self.rubber)
 
     def mouseMoveEvent(self, e):
+        if self.pan_from is not None:
+            p = e.position().toPoint(); d = p - self.pan_from; self.pan_from = p
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - d.x()); self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y()); return
         if self.rubber is not None: self.rubber.setRect(QRectF(self.start, self.mapToScene(e.position().toPoint())).normalized())
+        elif self.readonly: super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        if self.pan_from is not None:
+            self.pan_from = None; self.setCursor(Qt.ArrowCursor if self.readonly else Qt.CrossCursor); return
         if self.rubber is not None:
             r = self.rubber.rect(); self.scene().removeItem(self.rubber); self.rubber = None
             if r.width() > 8 and r.height() > 8: self.drawn.emit(r)
+        elif self.readonly: super().mouseReleaseEvent(e)
 
     def wheelEvent(self, e):
-        if e.modifiers() & Qt.ControlModifier:
-            f = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15; self.scale(f, f)
-        else: super().wheelEvent(e)
+        self.zoom_by(1.2 if e.angleDelta().y() > 0 else 1 / 1.2)
 
 
 class PageCanvas:
-    def __init__(self, doc, page=0):
-        self.doc, self.page = doc, 0
-        self.scene = QGraphicsScene(); self.view = ZoneView(self.scene)
+    """Page PDF + zones. Les coordonnees de la scene restent celles de 110 dpi ; l'image est re-rendue plus nette quand on zoome (200 puis 300 dpi)."""
+    BASE_DPI = 110
+
+    def __init__(self, doc, page=0, readonly=False):
+        self.doc, self.page, self.dpi, self.pix_item = doc, 0, self.BASE_DPI, None
+        self.scene = QGraphicsScene(); self.view = ZoneView(self.scene, readonly)
+        self.view.zoomed.connect(self.on_zoom)
         self.show_page(page)
+
+    def _render(self):
+        pix = self.doc[self.page].get_pixmap(dpi=self.dpi)
+        img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+        return QPixmap.fromImage(img)
 
     def show_page(self, i):
         """Affiche la page i (efface les zones dessinees : l'appelant les retrace)."""
-        i = max(0, min(int(i), len(self.doc) - 1))
-        pix = self.doc[i].get_pixmap(dpi=110)
-        img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
-        self.W, self.H, self.page = pix.width, pix.height, i
-        self.scene.clear(); self.scene.addPixmap(QPixmap.fromImage(img)); self.scene.setSceneRect(0, 0, self.W, self.H)
+        i = max(0, min(int(i), len(self.doc) - 1)); self.page = i
+        r = self.doc[i].rect
+        self.W, self.H = r.width * self.BASE_DPI / 72.0, r.height * self.BASE_DPI / 72.0
+        self.scene.clear(); self.pix_item = self.scene.addPixmap(self._render()); self.pix_item.setScale(self.BASE_DPI / float(self.dpi)); self.scene.setSceneRect(0, 0, self.W, self.H)
+
+    def on_zoom(self, rel):
+        want = self.BASE_DPI if rel < 1.8 else 200 if rel < 3.5 else 300
+        if want != self.dpi and self.pix_item is not None:
+            self.dpi = want; self.pix_item.setPixmap(self._render()); self.pix_item.setScale(self.BASE_DPI / float(self.dpi))
 
     def add_rect(self, field, text, n, dashed=False):
         x0, y0, x1, y1 = n
@@ -463,7 +520,31 @@ class PageCanvas:
         return (r.x() / self.W, r.y() / self.H, r.right() / self.W, r.bottom() / self.H)
 
     def fit(self):
-        self.view.fitInView(self.scene.sceneRect(), Qt.KeepAspectRatio)
+        self.view.fit()
+
+
+class ZoomBar(QWidget):
+    """Boutons de zoom d'une ZoneView : - / + / Ajuster / x2 / x4 / pourcentage, avec le rappel des gestes."""
+
+    def __init__(self, canvas, readonly=False):
+        super().__init__(); self.canvas = canvas
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
+        self.b_out, self.b_in, self.b_fit, self.b_2x, self.b_4x = QPushButton("🔍 −"), QPushButton("🔍 +"), QPushButton("Ajuster"), QPushButton("×2"), QPushButton("×4")
+        for b in (self.b_out, self.b_in, self.b_fit, self.b_2x, self.b_4x): b.setObjectName("secondary"); b.setFixedHeight(30); lay.addWidget(b)
+        self.pct = label("100 %", "step"); lay.addWidget(self.pct)
+        self.hint = label("Molette : zoom · glisser avec le clic droit : déplacer" if not readonly else "Molette : zoom · glisser : déplacer", "muted"); lay.addWidget(self.hint, 1)
+        v = canvas.view
+        self.b_out.clicked.connect(lambda: v.zoom_by(1 / 1.3)); self.b_in.clicked.connect(lambda: v.zoom_by(1.3)); self.b_fit.clicked.connect(canvas.fit)
+        self.b_2x.clicked.connect(lambda: v.zoom_set(2.0)); self.b_4x.clicked.connect(lambda: v.zoom_set(4.0))
+        v.zoomed.connect(lambda z: self.pct.setText(f"{z:.0%}"))
+
+
+def canvas_box(canvas, readonly=False):
+    """Zone de dessin avec sa barre de zoom."""
+    w = QWidget(); lay = QVBoxLayout(w); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(4)
+    lay.addWidget(ZoomBar(canvas, readonly)); lay.addWidget(canvas.view, 1)
+    w.canvas = canvas
+    return w
 
 
 class PageBar(QWidget):
@@ -546,6 +627,23 @@ class PdfPreview(QWidget):
         self.b_prev.clicked.connect(lambda: self.goto(self.page - 1)); self.b_next.clicked.connect(lambda: self.goto(self.page + 1))
         self.b_in.clicked.connect(lambda: self.set_zoom(self.zoom * 1.25)); self.b_out.clicked.connect(lambda: self.set_zoom(self.zoom / 1.25)); self.b_fit.clicked.connect(lambda: self.set_zoom(1.0))
         self.timer = QTimer(self); self.timer.setSingleShot(True); self.timer.timeout.connect(self.render)
+        self.scroll.viewport().installEventFilter(self); self._drag = None
+        self.setToolTip("Ctrl + molette : zoom · glisser : déplacer la page")
+
+    def eventFilter(self, obj, e):
+        """Ctrl + molette = zoom ; glisser avec le clic gauche = deplacer la page (main)."""
+        if obj is self.scroll.viewport():
+            t = e.type()
+            if t == QEvent.Wheel and (e.modifiers() & Qt.ControlModifier):
+                self.set_zoom(self.zoom * (1.15 if e.angleDelta().y() > 0 else 1 / 1.15)); return True
+            if t == QEvent.MouseButtonPress and e.button() == Qt.LeftButton:
+                self._drag = e.position().toPoint(); self.scroll.viewport().setCursor(Qt.ClosedHandCursor); return True
+            if t == QEvent.MouseMove and self._drag is not None:
+                p = e.position().toPoint(); d = p - self._drag; self._drag = p
+                self.scroll.horizontalScrollBar().setValue(self.scroll.horizontalScrollBar().value() - d.x()); self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().value() - d.y()); return True
+            if t == QEvent.MouseButtonRelease and self._drag is not None:
+                self._drag = None; self.scroll.viewport().setCursor(Qt.ArrowCursor); return True
+        return super().eventFilter(obj, e)
 
     def load(self, path):
         self.clear()
@@ -567,7 +665,7 @@ class PdfPreview(QWidget):
             self.page = i; self.render(); self.pageChanged.emit(i)
 
     def set_zoom(self, z):
-        self.zoom = max(0.3, min(4.0, z)); self.render()
+        self.zoom = max(0.3, min(6.0, z)); self.render()
 
     def resizeEvent(self, e):
         super().resizeEvent(e); self.timer.start(150)
@@ -579,7 +677,7 @@ class PdfPreview(QWidget):
         self.page_lbl.setText(f"Page {self.page + 1} / {n}  ·  zoom {self.zoom:.0%}")
         self.b_prev.setEnabled(self.page > 0); self.b_next.setEnabled(self.page < n - 1)
         width = max(240, self.scroll.viewport().width() - 6)
-        dpi = int(round(max(40, min(300, 72.0 * width / pg.rect.width * self.zoom))))   # PyMuPDF exige un entier
+        dpi = int(round(max(40, min(420, 72.0 * width / pg.rect.width * self.zoom))))   # PyMuPDF exige un entier
         pix = pg.get_pixmap(dpi=dpi)
         qi = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
         self.img.setPixmap(QPixmap.fromImage(qi)); self.img.resize(qi.width(), qi.height())
@@ -1521,7 +1619,7 @@ class StyleWizard(QDialog):
         side.addWidget(b_known); side.addWidget(b_cancel); side.addWidget(b_later); self.later = False
         wrap = QWidget(); wrap.setLayout(side); wrap.setFixedWidth(400)
         self.nav = PageBar(len(self.doc)); self.nav.changed.connect(self.on_page)
-        left = QVBoxLayout(); left.addWidget(self.nav); left.addWidget(self.canvas.view, 1)
+        left = QVBoxLayout(); left.addWidget(self.nav); left.addWidget(canvas_box(self.canvas), 1)
         lay = QHBoxLayout(self); lay.addLayout(left, 1); lay.addWidget(wrap)
         self.goto(0)
 
@@ -1727,12 +1825,13 @@ class TemplateEditor(QDialog):
                 self.zones.append(zz); pg = zz["page"]
                 self.zone_list.addItem(f"{zz['label']}  ({page_caption(pg)})" if self.nav.n > 1 else zz["label"])
             self.on_page(0)
-        for txt, fn, sec in (("Supprimer la zone sélectionnée", self.delete_zone, True), ("Enregistrer les modifications" if self.tpl else "Enregistrer le style", self.save, False)):
+        self.zone_list.itemDoubleClicked.connect(lambda *_: self.zoom_zone()); self.zone_list.currentRowChanged.connect(self.highlight_zone)
+        for txt, fn, sec in (("🎯 Zoomer sur la zone sélectionnée (ou double-clic)", self.zoom_zone, True), ("Supprimer la zone sélectionnée", self.delete_zone, True), ("Enregistrer les modifications" if self.tpl else "Enregistrer le style", self.save, False)):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
             side.addWidget(b)
         wrap = QWidget(); wrap.setLayout(side); wrap.setFixedWidth(380)
-        left = QVBoxLayout(); left.addWidget(self.nav); left.addWidget(self.canvas.view, 1)
+        left = QVBoxLayout(); left.addWidget(self.nav); left.addWidget(canvas_box(self.canvas), 1)
         lay = QHBoxLayout(self); lay.addLayout(left, 1); lay.addWidget(wrap)
 
     def showEvent(self, e):
@@ -1774,6 +1873,22 @@ class TemplateEditor(QDialog):
         if i >= 0:
             if self.zones[i].get("item") is not None: self.canvas.scene.removeItem(self.zones[i]["item"])
             self.zones.pop(i); self.zone_list.takeItem(i)
+
+    def highlight_zone(self, row):
+        """La zone choisie dans la liste est epaissie sur la page (les autres reprennent leur trait normal)."""
+        for k, z in enumerate(self.zones):
+            it = z.get("item")
+            if it is None: continue
+            pen = it.pen(); pen.setWidth(5 if k == row else 2); it.setPen(pen)
+
+    def zoom_zone(self):
+        """Cadre la zone selectionnee (change de page si besoin)."""
+        i = self.zone_list.currentRow()
+        if i < 0 or i >= len(self.zones): QMessageBox.information(self, "Zone", "Sélectionnez d'abord une zone dans la liste."); return
+        z = self.zones[i]; pg = self.zone_real_page(z)
+        if pg != self.canvas.page and pg < self.nav.n: self.nav.go(pg)
+        if z.get("item") is not None:
+            self.canvas.view.zoom_to_rect(z["item"].sceneBoundingRect()); self.highlight_zone(i)
 
     def collect(self):
         """Zones a enregistrer et mots reperes, ou None si rien d'exploitable."""
@@ -2089,7 +2204,7 @@ class PickDateDialog(QDialog):
         self.setWindowTitle(f"Sélectionner {short} sur le PDF - " + str(name)); fit_screen(self, 1280, 860, 900, 600)
         self.doc = fitz.open(str(path)); self.canvas = PageCanvas(self.doc); self.canvas.view.drawn.connect(self.on_drawn)
         self.nav = PageBar(len(self.doc)); self.nav.cb_last.setVisible(False); self.nav.changed.connect(self.on_page)
-        left = QVBoxLayout(); left.addWidget(self.nav); left.addWidget(self.canvas.view, 1)
+        left = QVBoxLayout(); left.addWidget(self.nav); left.addWidget(canvas_box(self.canvas), 1)
         side = QVBoxLayout(); side.addWidget(label(f"Tracez un rectangle autour de {short}", "h2"))
         side.addWidget(label(f"Avec la souris, entourez {long_}. Archiveo lit le texte de la zone et vous montre ce qu'il a compris. Vous pouvez recommencer autant de fois que nécessaire. Ctrl + molette pour zoomer.", "muted"))
         self.read_lbl = label("Aucune zone tracée.", "step"); self.read_lbl.setWordWrap(True); side.addWidget(self.read_lbl)
@@ -2771,6 +2886,71 @@ def load_doc_preview(view, a):
     else: view.load(a["path"])
 
 
+class StylePreview(QWidget):
+    """Apercu d'un style connu : un de ses documents avec les zones apprises dessinees et legendees, zoomable, et ses caracteristiques."""
+
+    def __init__(self, db, compact=False):
+        super().__init__(); self.db, self.compact, self.canvas, self.doc, self.tpl = db, compact, None, None, None
+        self.lay = QVBoxLayout(self); self.lay.setContentsMargins(0, 0, 0, 0); self.lay.setSpacing(4)
+        self.title = label("", "h2"); self.title.setWordWrap(True); self.lay.addWidget(self.title)
+        self.info = QLabel(""); self.info.setWordWrap(True); self.info.setTextFormat(Qt.RichText); self.lay.addWidget(self.info)
+        self.holder = QVBoxLayout(); self.lay.addLayout(self.holder, 1)
+        self.nav = None; self.msg = label("", "muted"); self.msg.setWordWrap(True); self.lay.addWidget(self.msg)
+
+    def _clear_canvas(self):
+        while self.holder.count():
+            it = self.holder.takeAt(0)
+            if it.widget() is not None: it.widget().deleteLater()
+        self.canvas, self.nav = None, None
+        if self.doc is not None:
+            try: self.doc.close()
+            except Exception: pass
+        self.doc = None
+
+    def draw_zones(self, page=0):
+        if self.canvas is None or not self.tpl: return
+        self.canvas.show_page(page)
+        for z in self.tpl.get("zones", []):
+            zp = len(self.doc) - 1 if int(z.get("page") or 0) == -1 else int(z.get("page") or 0)
+            if zp == page:
+                self.canvas.add_rect(z["field"], z.get("label") or FIELDS.get(z["field"], z["field"]), (z["x0"], z["y0"], z["x1"], z["y1"]))
+        self.canvas.fit()
+
+    def show_style(self, tid):
+        self._clear_canvas(); self.msg.setText("")
+        tpl = self.db.template_get(tid); self.tpl = tpl
+        if not tpl: self.title.setText(""); self.info.setText(""); return
+        try: n_lab = len(json.loads(tpl.get("label_sig") or "[]"))
+        except Exception: n_lab = 0
+        docs = self.db.template_documents(tid, 1); n_docs = self.db.conn.execute("SELECT COUNT(*) FROM documents WHERE template_id=?", (tid,)).fetchone()[0]
+        self.title.setText(tpl["name"])
+        legend = "".join(f"<span style='color:{FIELD_COLORS.get(z['field'], '#f97316')}'>■</span> {z.get('label') or FIELDS.get(z['field'], z['field'])} &nbsp; " for z in tpl.get("zones", []))
+        rows = [f"<b>{tpl.get('doc_type') or 'Document'}</b> → {tpl.get('category') or '-'}"]
+        if not self.compact:
+            rows.append(f"Émetteur imposé : {tpl.get('issuer_name') or 'non'} · date lue en priorité : {'la période' if tpl.get('date_pref') == 'periode' else 'la date du document'}")
+            if tpl.get("anchors"): rows.append(f"Mots repères : {tpl['anchors']}")
+            rows.append(f"{int(tpl.get('sig_samples') or 0)} confirmation(s) · {n_lab} étiquettes fixes · {n_docs} document(s) rattaché(s) · {len(tpl.get('zones', []))} zone(s)")
+        rows.append(legend or "Aucune zone apprise.")
+        self.info.setText("<br>".join(rows))
+        if core.fitz is None: return
+        if not docs:
+            logo = next((z for z in tpl.get("zones", []) if z.get("field") == "logo" and z.get("logo_png")), None)
+            if logo:
+                pm = QPixmap(); pm.loadFromData(logo["logo_png"]); lg = QLabel(); lg.setPixmap(pm.scaledToWidth(260) if pm.width() > 260 else pm); self.holder.addWidget(lg)
+            self.msg.setText("Aucun document classé n'est encore rattaché à ce style : l'aperçu des zones apparaîtra dès le premier. « Modifier le style... » permet de choisir un autre PDF exemple."); return
+        try:
+            self.doc = fitz.open(stream=Path(docs[0]["stored_path"]).read_bytes(), filetype="pdf")     # lu en memoire : aucun verrou Windows
+            self.canvas = PageCanvas(self.doc, readonly=True); self.holder.addWidget(canvas_box(self.canvas, True), 1)
+            if len(self.doc) > 1:
+                self.nav = PageBar(len(self.doc)); self.nav.cb_last.setVisible(False); self.nav.changed.connect(lambda i: self.draw_zones(i)); self.holder.insertWidget(0, self.nav)
+            self.draw_zones(0); self.msg.setText(f"Exemple : {docs[0]['title']} ({docs[0]['doc_date'] or 'date inconnue'})")
+        except Exception: log_exception("Apercu du style"); self.msg.setText("Aperçu impossible pour ce style.")
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.canvas is not None: self.canvas.fit()
+
+
 class PickStyleDialog(QDialog):
     """Rattacher un document a un style deja connu (les plus proches en premier). choice = ('tpl', id) | ('new',) | ('later',) | None."""
 
@@ -2793,6 +2973,9 @@ class PickStyleDialog(QDialog):
             it.setToolTip(cd.get("detail", "")); self.lst.addItem(it)
         if self.lst.count(): self.lst.setCurrentRow(0)
         self.detail = label("", "muted"); self.detail.setWordWrap(True); side.addWidget(self.detail)
+        self.sprev = StylePreview(db, compact=True); self.sprev.setMinimumHeight(320); side.addWidget(self.sprev, 3)
+        self.lst.currentItemChanged.connect(lambda cur, _p: self.sprev.show_style(cur.data(Qt.UserRole)) if cur else None)
+        if self.lst.currentItem(): self.sprev.show_style(self.lst.currentItem().data(Qt.UserRole))
         self.lst.currentItemChanged.connect(lambda *_: self.detail.setText("Détail : " + (cands.get(self.lst.currentItem().data(Qt.UserRole), {}).get("detail") or "aucun calcul") if self.lst.currentItem() else ""))
         self.lst.itemDoubleClicked.connect(lambda *_: self.pick())
         if self.lst.currentItem(): self.detail.setText("Détail : " + (cands.get(self.lst.currentItem().data(Qt.UserRole), {}).get("detail") or "aucun calcul"))
@@ -2805,7 +2988,7 @@ class PickStyleDialog(QDialog):
             b3 = QPushButton("⏳ Plus tard (mettre en attente)"); b3.setObjectName("secondary"); b3.clicked.connect(lambda: (setattr(self, "choice", ("later",)), self.reject())); side.addWidget(b3)
         if not allow_new:
             b4 = QPushButton("Annuler"); b4.setObjectName("secondary"); b4.clicked.connect(self.reject); side.addWidget(b4)
-        wrap = QWidget(); wrap.setLayout(side); wrap.setFixedWidth(430); outer.addWidget(wrap)
+        wrap = QWidget(); wrap.setLayout(side); wrap.setFixedWidth(560); outer.addWidget(wrap)
 
     def pick(self):
         it = self.lst.currentItem()
@@ -2827,16 +3010,16 @@ class SameStyleDialog(QDialog):
         info = [x for x in (("Type : " + tpl["doc_type"]) if tpl.get("doc_type") else "", ("Émetteur : " + tpl["issuer_name"]) if tpl.get("issuer_name") else "",
                             ("Rangement : " + tpl["category"]) if tpl.get("category") else "", f"{int(tpl.get('sig_samples') or 0)} confirmation(s)" if tpl else "") if x]
         if info: side.addWidget(label("Style mémorisé :\n• " + "\n• ".join(info), "muted"))
-        logo = next((z for z in tpl.get("zones", []) if z.get("field") == "logo" and z.get("logo_png")), None)
-        if logo:
-            pm = QPixmap(); pm.loadFromData(logo["logo_png"]); lg = QLabel(); lg.setPixmap(pm.scaledToWidth(260) if pm.width() > 260 else pm); side.addWidget(label("Logo mémorisé pour ce style :", "muted")); side.addWidget(lg)
+        if tpl.get("id"):
+            side.addWidget(label("Aperçu du style mémorisé (zones apprises, molette pour zoomer) :", "muted"))
+            self.sprev = StylePreview(db, compact=True); self.sprev.setMinimumHeight(340); side.addWidget(self.sprev, 3); self.sprev.show_style(tpl["id"])
         if a.get("score_detail"): side.addWidget(label("Détail du calcul : " + a["score_detail"], "muted"))
         side.addWidget(label("Comparez avec l'aperçu à gauche (faites défiler les pages). Si vous répondez « Oui », Archiveo affine ce style : les prochains documents identiques seront reconnus automatiquement.", "muted"))
         side.addStretch()
         yes = QPushButton("✔ Oui, même style"); yes.clicked.connect(self.accept); no = QPushButton("✖ Non, c'est un nouveau style"); no.setObjectName("secondary"); no.clicked.connect(self.reject)
         later = QPushButton("⏳ Plus tard (mettre en attente)"); later.setObjectName("secondary"); later.clicked.connect(self.defer)
         side.addWidget(yes); side.addWidget(no); side.addWidget(later); self.later = False
-        wrap = QWidget(); wrap.setLayout(side); wrap.setFixedWidth(360); outer.addWidget(wrap)
+        wrap = QWidget(); wrap.setLayout(side); wrap.setFixedWidth(520); outer.addWidget(wrap)
 
     def defer(self):
         self.later = True; self.reject()
@@ -3331,7 +3514,13 @@ class MainWindow(QMainWindow):
         w = QWidget(); w.setObjectName("page"); l = QVBoxLayout(w); l.setContentsMargins(18, 14, 18, 18)
         l.addWidget(label("Styles de documents connus", "h1"))
         l.addWidget(label("Chaque style appris (logo, étiquettes fixes et leur position, mise en page, zones) permet de lire automatiquement les prochains documents du même émetteur. Chaque confirmation « même style » le rend plus précis.", "muted"))
-        self.tpl_list = QListWidget(); self.tpl_list.setIconSize(QSize(72, 48)); l.addWidget(self.tpl_list, 1); r = QHBoxLayout()
+        self.tpl_list = QListWidget(); self.tpl_list.setIconSize(QSize(132, 80)); self.tpl_list.setSpacing(3); self.tpl_list.setStyleSheet("QListWidget::item { padding: 6px; font-size: 14px; }")
+        self.tpl_filter = QLineEdit(); self.tpl_filter.setPlaceholderText("🔎 Filtrer les styles (nom, type, rangement, émetteur)..."); self.tpl_filter.textChanged.connect(self.filter_styles)
+        left_w = QWidget(); ll = QVBoxLayout(left_w); ll.setContentsMargins(0, 0, 0, 0); ll.addWidget(self.tpl_filter); ll.addWidget(self.tpl_list, 1)
+        self.style_preview = StylePreview(self.db)
+        spl = QSplitter(Qt.Horizontal); spl.addWidget(left_w); spl.addWidget(self.style_preview); spl.setStretchFactor(0, 4); spl.setStretchFactor(1, 5); spl.setSizes([520, 640])
+        self.tpl_list.currentItemChanged.connect(lambda cur, _prev: self.style_preview.show_style(cur.data(Qt.UserRole)) if cur else None)
+        l.addWidget(spl, 1); r = QHBoxLayout()
         b1 = QPushButton("＋ Apprendre un style depuis un PDF (manuel)"); b1.clicked.connect(self.new_template)
         b2 = QPushButton("Supprimer le style"); b2.setObjectName("danger"); b2.clicked.connect(self.delete_template)
         b3 = QPushButton("✎ Modifier le style..."); b3.setObjectName("secondary"); b3.setToolTip("Renommer, changer le rangement, ajouter / refaire des zones, mettre à jour la mise en page reconnue (double-clic sur un style)"); b3.clicked.connect(self.edit_template)
@@ -3716,16 +3905,28 @@ class MainWindow(QMainWindow):
         self.cat_list.clear()
         counts = self.db.category_counts()
         for c_ in self.db.categories(): self.cat_list.addItem(f"{c_}  ({counts.get(c_, 0)} document(s))")
-        self.tpl_list.clear()
+        prev_tid = self.tpl_list.currentItem().data(Qt.UserRole) if self.tpl_list.currentItem() else None
+        self.tpl_list.blockSignals(True); self.tpl_list.clear()
+        try: ndocs = {r_[0]: r_[1] for r_ in self.db.conn.execute("SELECT template_id, COUNT(*) FROM documents WHERE template_id IS NOT NULL GROUP BY template_id")}
+        except Exception: ndocs = {}
         for t in self.db.templates():
             try: n_lab = len(json.loads(t.get("label_sig") or "[]"))
             except Exception: n_lab = 0
-            it = QListWidgetItem(f"{t['name']}\n{t['doc_type']} → {t['category']}  |  {len(t['zones'])} zones  |  {n_lab} étiquettes fixes  |  {int(t.get('sig_samples') or 0)} confirmation(s)")
-            it.setData(Qt.UserRole, t["id"])
+            l2 = f"{t['doc_type'] or 'Document'} → {t['category'] or '-'}" + (f"  |  {t['issuer_name']}" if t.get("issuer_name") else "")
+            l3 = f"{ndocs.get(t['id'], 0)} document(s)  |  {len(t['zones'])} zones  |  {n_lab} étiquettes fixes  |  {int(t.get('sig_samples') or 0)} confirmation(s)"
+            it = QListWidgetItem(f"{t['name']}\n{l2}\n{l3}")
+            it.setData(Qt.UserRole, t["id"]); it.setData(Qt.UserRole + 1, fold_text(f"{t['name']} {t['doc_type']} {t['category']} {t.get('issuer_name') or ''}"))
             for z in t["zones"]:
                 if z["field"] == "logo" and z.get("logo_png"):
                     pm = QPixmap(); pm.loadFromData(z["logo_png"]); it.setIcon(QIcon(pm)); break
             self.tpl_list.addItem(it)
+        self.tpl_list.blockSignals(False)
+        if self.tpl_list.count():
+            row = next((k for k in range(self.tpl_list.count()) if self.tpl_list.item(k).data(Qt.UserRole) == prev_tid), 0)
+            self.tpl_list.setCurrentRow(row); self.style_preview.show_style(self.tpl_list.item(row).data(Qt.UserRole))
+        else: self.style_preview.show_style(-1)
+        self.filter_styles(self.tpl_filter.text())
+
         try: self.log_view.setPlainText("\n".join(LOG_FILE.read_text(encoding="utf-8").splitlines()[-400:]))
         except Exception: self.log_view.setPlainText("Journal indisponible.")
         c = self.db.conn
@@ -4861,6 +5062,11 @@ class MainWindow(QMainWindow):
         if core.fitz is None: return
         f, _ = QFileDialog.getOpenFileName(self, "PDF exemple", "", "PDF (*.pdf)")
         if f and TemplateEditor(self, self.db, f).exec(): self.refresh()
+
+    def filter_styles(self, text=""):
+        t = fold_text(text or "")
+        for k in range(self.tpl_list.count()):
+            it = self.tpl_list.item(k); it.setHidden(bool(t) and t not in (it.data(Qt.UserRole + 1) or ""))
 
     def edit_template(self):
         """Fait evoluer un style connu : infos, zones, signature mise a jour avec un document d'exemple."""

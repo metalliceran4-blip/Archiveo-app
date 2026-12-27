@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.16 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.17 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.16"
+APP_VERSION = "13.17"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -7379,3 +7379,14 @@ def teach_style(self, tid, paths, progress=None):
             progress(int((k + 1) * 100 / max(1, len(paths))), f"{k + 1}/{len(paths)} documents")
     log(f"Style #{tid} enseigne avec {len(paths)} document(s) : " + ", ".join(f"{x['before']:.0%}->{x['after']:.0%}" for x in out))
     return out
+
+
+@_ext
+def template_get(self, tid):
+    """Un style avec ses zones (sans le calcul des profils de texte de toute la bibliotheque : rapide, pour l'apercu)."""
+    t = self.conn.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone()
+    if not t:
+        return None
+    d = dict(t)
+    d["zones"] = [dict(z) for z in self.conn.execute("SELECT * FROM zones WHERE template_id=?", (tid,))]
+    return d

@@ -1077,5 +1077,18 @@ class TestEvolutionDuStyle(unittest.TestCase):
         self.assertGreaterEqual(t["sig_samples"], 2)                                                             # et les etiquettes fixes sont affinees
 
 
+class TestApercuStyle(unittest.TestCase):
+    """13.17 : lecture rapide d'un style avec ses zones (apercu de la page Styles)."""
+
+    def test_template_get(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        db = K.Database()
+        tid = db.save_template("Edf", "Facture", "Factures", "edf", [dict(field="montant", label="Valeur finale", x0=0.6, y0=0.8, x1=0.9, y1=0.85, page=0)])
+        t = db.template_get(tid)
+        self.assertEqual((t["name"], len(t["zones"]), t["zones"][0]["field"]), ("Edf", 1, "montant"))
+        self.assertIsNone(db.template_get(99999))
+
+
 if __name__ == "__main__":
     unittest.main()

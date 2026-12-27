@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.17 (27/12/2026)
+- Zoom dans l'éditeur de zones (boutons, molette, déplacement au clic droit, image plus nette, zoom sur une zone) ; page Styles connus avec filtre, grandes vignettes et aperçu zoomable du style avec ses zones ; aperçu du style dans « Rattacher à un style connu » et « Style proche » ; Ctrl + molette dans les aperçus de documents.
 ## 13.16 (27/12/2026)
 - Styles : modifier un style connu (infos, émetteur imposé, date prioritaire, zones, mise à jour de sa mise en page) et l'enseigner avec d'autres documents (reconnaissance avant → après).
 ## 13.15 (27/12/2026)
