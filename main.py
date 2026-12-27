@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.14 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.15 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -2919,7 +2919,7 @@ class MainWindow(QMainWindow):
         self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0)
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
-        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
+        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
         self.watch_seen = set(json.loads(str(self.settings.value("watch_seen", "[]")) or "[]"))
         self.watch_timer = QTimer(self); self.watch_timer.setInterval(30000); self.watch_timer.timeout.connect(self.watch_tick); self.watch_timer.start()
         log(f"Fenetre principale prete en {time.time() - self._t_start:.1f} s ({self.db.stats()['total']} document(s))")
@@ -3043,6 +3043,55 @@ class MainWindow(QMainWindow):
         except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Rangement par annee"); QMessageBox.warning(self, "Rangement par année", str(e)); return
         QApplication.restoreOverrideCursor(); self.refresh()
         QMessageBox.information(self, "Rangement par année", f"{r['moved']} document(s) déplacé(s), {r['already']} déjà bien rangé(s)" + (f", {r['clients_lus']} destinataire(s) de fiche de paie lu(s) dans le texte" if r.get("clients_lus") else "") + (f", {r['missing']} introuvable(s)" if r["missing"] else "") + (f", {r['errors']} erreur(s) (voir le journal d'Archiveo)" if r["errors"] else "") + f".\n{r['empty_dirs']} dossier(s) vide(s) supprimé(s)." + (f"\n\nJournal (pour annuler) : {r['journal']}" if r["journal"] else ""))
+
+    def update_name_preview(self, *_):
+        try:
+            r = self.db.conn.execute("SELECT doc_date, year, month, doc_type, issuer, number, amount, fields_json FROM documents WHERE status='classé' ORDER BY id DESC LIMIT 1").fetchone()
+            v = core._row_name_values(r) if r else {"date": "2026-12-31", "year": "2026", "month": "12", "doc_type": "Facture", "issuer": "EDF", "number": "FA-0042", "client": "Jean Dupont", "amount": "84,60"}
+            self.name_prev.setText("Exemple : " + core.doc_filename(v, self.name_edit.text()))
+        except Exception: log_exception("Apercu du nom de fichier")
+
+    def save_name_pattern(self):
+        p = self.db.set_name_pattern(self.name_edit.text()); self.name_edit.setText(p); self.update_name_preview()
+        QMessageBox.information(self, "Nom des fichiers", f"Modèle enregistré : {p}\n\nIl s'applique aux prochains imports. « Renommer tous mes fichiers » l'applique à la bibliothèque.")
+
+    def rename_library_ui(self, auto=False):
+        try: plan = self.db.plan_renames()
+        except Exception as e: log_exception("Plan de renommage"); QMessageBox.warning(self, "Renommer", str(e)); return
+        if not plan: QMessageBox.information(self, "Renommer les fichiers", "Tous les fichiers ont déjà le bon nom."); return
+        ex = "\n".join(f"• {Path(p['old']).name}\n   → {p['new']}" for p in plan[:5]) + (f"\n• ... et {len(plan) - 5} autre(s)" if len(plan) > 5 else "")
+        if QMessageBox.question(self, "Renommer les fichiers", f"{len(plan)} fichier(s) vont être renommés d'après le modèle « {self.db.name_pattern()} » :\n\n{ex}\n\nLes originaux conservés suivent, les titres écrits par le logiciel sont nettoyés (jamais ceux que vous avez saisis). Une copie de la base est faite et un journal permet d'annuler.\n\nFermez les PDF ouverts dans un autre programme, puis continuez." + ("\n\n(Cette proposition n'apparaît qu'une fois ; la commande reste disponible dans Plus > Outils.)" if auto else "")) != QMessageBox.Yes: return
+        self.release_previews(); QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            def prog(v, msg): self.statusBar().showMessage(f"Renommage : {msg}", 2000); QApplication.processEvents()
+            r = self.db.rename_library(prog)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Renommage des fichiers"); QMessageBox.warning(self, "Renommer", str(e)); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+        QMessageBox.information(self, "Renommer les fichiers", f"{r['renamed']} fichier(s) renommé(s)" + (f", {r['errors']} erreur(s) (voir le journal d'Archiveo)" if r["errors"] else "") + "." + (f"\n\nJournal (pour annuler) : {r['journal']}" if r["journal"] else ""))
+
+    def undo_rename_ui(self):
+        jp = core.last_rename_journal()
+        if not jp: QMessageBox.information(self, "Annuler le renommage", "Aucun renommage à annuler."); return
+        if QMessageBox.question(self, "Annuler le renommage", f"Rendre aux fichiers leur nom d'avant le renommage du {datetime.datetime.fromtimestamp(jp.stat().st_mtime):%d/%m/%Y %H:%M} ?") != QMessageBox.Yes: return
+        self.release_previews(); QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: r = self.db.undo_renaming(jp)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Annulation du renommage"); QMessageBox.warning(self, "Annuler le renommage", str(e)); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+        QMessageBox.information(self, "Annuler le renommage", f"{r['restored']} fichier(s) retrouvé(s) leur ancien nom" + (f", {r['missing']} introuvable(s)" if r["missing"] else "") + (f", {r['errors']} erreur(s)" if r["errors"] else "") + ".")
+
+    def offer_rename_library(self):
+        """Une seule fois : propose de renommer les fichiers existants d'apres le modele."""
+        if str(self.settings.value("rename_v1", "false")).lower() == "true": return
+        try: n = len(self.db.plan_renames())
+        except Exception: log_exception("Offre de renommage"); return
+        self.settings.setValue("rename_v1", "true")
+        if n: self.rename_library_ui(True)
+
+    def auto_rename(self, ids):
+        """Apres la correction d'un champ : le fichier suit (si l'option est cochee). Silencieux."""
+        if not ids or str(self.settings.value("auto_rename", "true")).lower() != "true": return
+        try: self.release_previews(); self.db.rename_documents(list(ids))
+        except Exception: log_exception("Renommage automatique")
 
     def update_learn_summary(self):
         try: s = self.db.learned_summary()
@@ -4379,6 +4428,17 @@ class MainWindow(QMainWindow):
         v5.addWidget(label("Les documents sont rangés dans Bibliothèque / Rangement / Année (« Sans date » si la date est inconnue). Les fiches de paie sont rangées par destinataire : Rangement / Destinataire / Année (« Sans destinataire » si le nom n'est pas lu). Cette commande range d'un seul coup tous les documents déjà classés, supprime les dossiers devenus vides et crée un journal permettant d'annuler.", "muted"))
         r5 = QHBoxLayout(); b5 = QPushButton("📅 Ranger toute la bibliothèque"); b5.clicked.connect(lambda: self.reorganize_library(False)); b5u = QPushButton("↩ Annuler le dernier rangement"); b5u.setObjectName("secondary"); b5u.clicked.connect(self.undo_reorganize_library)
         r5.addWidget(b5); r5.addWidget(b5u); r5.addStretch(); v5.addLayout(r5); l.addWidget(c5)
+        c8 = card(); v8 = QVBoxLayout(c8); v8.addWidget(label("Nom des fichiers", "h2"))
+        t8 = label("Modèle du nom des fichiers PDF, appliqué à chaque import. Variables : {date} {annee} {mois} {type} {emetteur} {numero} {client} {valeur}. Les mots répétés (« BUREAU 2000 SYSTEMS BUREAU 2000 SYSTEMS ») et les numéros inutilisables (numéro qui répète l'émetteur, fiches de paie) sont retirés automatiquement.", "muted"); t8.setWordWrap(True); v8.addWidget(t8)
+        self.name_edit = QLineEdit(self.db.name_pattern()); self.name_edit.textChanged.connect(self.update_name_preview); v8.addWidget(self.name_edit)
+        self.name_prev = label("", "step"); self.name_prev.setWordWrap(True); v8.addWidget(self.name_prev)
+        self.auto_rename_cb = QCheckBox("Renommer aussi le fichier quand je corrige une date, un émetteur, un numéro, un client ou un style"); self.auto_rename_cb.setChecked(str(self.settings.value("auto_rename", "true")).lower() == "true")
+        self.auto_rename_cb.toggled.connect(lambda on: self.settings.setValue("auto_rename", "true" if on else "false")); v8.addWidget(self.auto_rename_cb)
+        b8s = QPushButton("Enregistrer le modèle"); b8s.setObjectName("secondary"); b8s.clicked.connect(self.save_name_pattern)
+        b8r = QPushButton("✏ Renommer tous mes fichiers"); b8r.clicked.connect(lambda: self.rename_library_ui(False))
+        b8u = QPushButton("↩ Annuler le dernier renommage"); b8u.setObjectName("secondary"); b8u.clicked.connect(self.undo_rename_ui)
+        r8 = QHBoxLayout(); [r8.addWidget(b_) for b_ in (b8s, b8r, b8u)]; r8.addStretch(); v8.addLayout(r8); l.addWidget(c8)
+        self.update_name_preview()
         c7 = card(); v7 = QVBoxLayout(c7); v7.addWidget(label("Apprentissage de la valeur finale (salaire net, totaux...)", "h2"))
         t7 = label("Archiveo retient OÙ se trouve la valeur finale que vous validez ou corrigez (libellé, colonne et zone, par style et par émetteur) et la relit au même endroit, même si la ligne descend ou monte d'un mois à l'autre. Plus vous validez de documents sans correction, plus la lecture est sûre : elle est alors marquée « ✔ Lecture sûre » dans la fenêtre de rangement.", "muted"); t7.setWordWrap(True); v7.addWidget(t7)
         self.learn_lbl = label("", "step"); v7.addWidget(self.learn_lbl)
@@ -4599,6 +4659,7 @@ class MainWindow(QMainWindow):
             self.release_previews()
             try: mv = self.db.relocate_documents(ids)["moved"]
             except Exception: log_exception("Rangement apres changement de style")
+            self.auto_rename(ids)
         QMessageBox.information(self, "Style", f"{n} document(s) rattaché(s) au style « {tpl.get('name', '')} »" + (f" ({bad} échec(s), voir le journal)" if bad else "") + (f" ; {mv} fichier(s) rangé(s) dans le bon dossier" if mv else "") + (" ; rangement du style appliqué." if ranger else ".") + "\nValeurs relues avec les zones du style ; le style en est affiné.")
         self.refresh()
 
@@ -4616,6 +4677,7 @@ class MainWindow(QMainWindow):
         self.release_previews()
         try: mv = self.db.relocate_documents([x[0] for x in done])["moved"]
         except Exception: log_exception("Rangement apres correction de date"); mv = 0
+        self.auto_rename([x[0] for x in done])
         QMessageBox.information(self, "Dates", f"{n} date(s) corrigée(s)" + (f", {mv} fichier(s) rangé(s) dans le bon dossier d'année." if mv else ".")); self.refresh()
         return n
 
@@ -4628,6 +4690,7 @@ class MainWindow(QMainWindow):
         similar = self.db.correct_doc_date(d["id"], dlg.result_iso)
         try: self.db.relocate_documents([d["id"]])
         except Exception: log_exception("Rangement apres correction de date")
+        self.auto_rename([d["id"]])
         if dlg.picked and d["template_id"] and QMessageBox.question(self, "Zone « date » du style", "Mémoriser l'emplacement sélectionné comme zone « date » du style de ce document ?") == QMessageBox.Yes:
             self.db.set_zone(d["template_id"], "date", dlg.picked[0], dlg.picked[1], "Date")
         self.refresh()
@@ -4652,6 +4715,7 @@ class MainWindow(QMainWindow):
             self.release_previews()
             try: mv = self.db.relocate_documents([x[0] for x in done])["moved"]
             except Exception: log_exception("Rangement apres correction du client")
+        self.auto_rename([x[0] for x in done])
         QMessageBox.information(self, nom.capitalize(), f"{n} document(s) mis à jour" + (f", {mv} fiche(s) de paie rangée(s) dans le dossier du bon destinataire." if mv else ".")); self.refresh()
         return n
 
@@ -4666,6 +4730,7 @@ class MainWindow(QMainWindow):
         if field == "client":
             try: self.db.relocate_documents([d["id"]])
             except Exception: log_exception("Rangement apres correction du client")
+        self.auto_rename([d["id"]])
         zf = {"amount": "montant", "client": "client", "number": "numero", "issuer": "emetteur"}[field]
         if dlg.picked and d["template_id"] and QMessageBox.question(self, "Zone du style", f"Mémoriser l'emplacement sélectionné comme zone « {zf} » du style de ce document ?") == QMessageBox.Yes:
             self.db.set_zone(d["template_id"], zf, dlg.picked[0], dlg.picked[1], zf.capitalize())

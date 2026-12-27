@@ -1,11 +1,18 @@
-# Archiveo 13.14
+# Archiveo 13.15
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.14.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.15.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.15 (27/12/2026) : noms de fichiers propres, et renommage de la bibliothèque
+- **Le défaut des noms trop longs** (« 2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS BUREAU 2000 SYSTE... ») venait d'un *numéro* mal lu qui recopiait l'émetteur. Les noms sont maintenant calculés par un modèle : les mots répétés sont fusionnés, un numéro sans chiffre, trop long ou qui répète l'émetteur est ignoré, et les fiches de paie n'ont jamais de numéro. Résultat : « 2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS.pdf ».
+- **Modèle personnalisable** : Plus > Outils > « Nom des fichiers » (défaut : `{date} {type} {emetteur} {numero}` ; variables `{date} {annee} {mois} {type} {emetteur} {numero} {client} {valeur}`). Les séparateurs d'une variable vide disparaissent (ex. `{date} {type} - {emetteur} - {client}`). Aperçu en direct sur votre dernier document.
+- **Renommer toute la bibliothèque** : « ✏ Renommer tous mes fichiers » montre le nombre de fichiers et des exemples avant/après, fait une copie de la base, renomme l'archive, l'original conservé et la copie OCR, nettoie les titres écrits par le logiciel (jamais ceux saisis à la main), gère les doublons de nom par « (1) », écrit un **journal CSV** et se **annule** (« ↩ Annuler le dernier renommage »). Proposé une fois au lancement.
+- **Le fichier suit les corrections** : changer une date, un émetteur, un numéro, un client ou un style (ou relire un champ) renomme aussi le fichier (case à décocher dans le même cadre).
+- Tests : 74.
 
 ## Version 13.14 (27/12/2026) : la mise à jour ne se bloque plus sur une fenêtre noire « find "…" »
 - **Cause** : le script d'installation était lancé *sans console* (DETACHED_PROCESS). Windows ouvrait alors une fenêtre noire par commande, et la commande `tasklist | find "PID"` restait bloquée à attendre une entrée qui n'arrivait jamais : la mise à jour ne démarrait pas.

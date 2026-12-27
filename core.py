@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.14 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.15 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.14"
+APP_VERSION = "13.15"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -1315,7 +1315,7 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
         res["fields"]["client"] = res["client"]
     res["fields"].setdefault("client", "")
     if res["status"] == "known" and not res.get("defaults_applied") and (res["issuer"] or res["number"]):
-        res["title"] = safe_name(f"{res['doc_type']} {res['issuer']} {res['number']}")
+        res["title"] = _auto_title(res["doc_type"], res["issuer"], res["number"])
     res["rule_id"] = detect_rule(res["text"], res["title"], res["doc_type"])
     if res.get("last_rule") is not None:
         res["rule_id"] = res["last_rule"]
@@ -1604,7 +1604,11 @@ class Database:
                 v["fields"]["client"] = self.canonical_client(cl_)
         except Exception:
             log_exception("Graphie du destinataire")
-        fname = safe_name(f"{v['date'] or v['year'] or 'sans-date'} {v['doc_type']} {v['issuer']} {v['number']}", 110) + ".pdf"
+        try:
+            fname = doc_filename({"date": v["date"], "year": v["year"], "month": v["month"], "doc_type": v["doc_type"], "issuer": v["issuer"], "number": v["number"],
+                                  "client": (v.get("fields") or {}).get("client", ""), "amount": v["amount"]}, self.name_pattern())
+        except Exception:
+            log_exception("Nom du fichier"); fname = safe_name(f"{v['date'] or v['year'] or 'sans-date'} {v['doc_type']} {v['issuer']} {v['number']}", 110) + ".pdf"
         if status == "classé":
             dest = build_destination(v["category"], v["year"], v["month"], fname, v["issuer"], v.get("layout") or DEFAULT_LAYOUT, v["doc_type"], (v.get("fields") or {}).get("client", ""))
         else:
@@ -7121,3 +7125,193 @@ def learned_summary(self):
     n = self.conn.execute("SELECT COUNT(*), COALESCE(SUM(votes),0) FROM zone_votes").fetchone()
     s = self.conn.execute("SELECT COALESCE(SUM(ok),0), COALESCE(SUM(ko),0) FROM zone_stats").fetchone()
     return {"emplacements": n[0], "confirmations": n[1], "ok": s[0], "ko": s[1]}
+
+
+# ================================================================== 13.15 : NOM DES FICHIERS (propre, sans doublons, modele personnalisable, renommage de la bibliotheque)
+NAME_PATTERN_DEFAULT = "{date} {type} {emetteur} {numero}"
+NAME_TOKENS = ("date", "annee", "mois", "type", "emetteur", "numero", "client", "valeur")
+
+
+def _squeeze_repeats(s):
+    """« BUREAU 2000 SYSTEMS BUREAU 2000 SYSTEMS » -> « BUREAU 2000 SYSTEMS » (groupe de mots repete a la suite, casse ignoree)."""
+    prev = None
+    while prev != s:
+        prev = s
+        s = re.sub(r"(?i)\b(\w.{2,}?)\s+\1\b", r"\1", s)
+    return s
+
+
+def _name_number(number, issuer, doc_type, date=""):
+    """Numero utilisable dans un nom de fichier : vide s'il n'a pas de chiffre, s'il repete l'emetteur (numero mal lu), s'il est trop long ; jamais pour une fiche de paie."""
+    n = clean(number or "")
+    if not n or is_payslip(doc_type):
+        return ""
+    fi, fn = fold(issuer or ""), fold(n)
+    if fi and fn.startswith(fi):
+        n = clean(n[len(issuer):]); fn = fold(n)
+    if not n or not re.search(r"\d", n) or len(n) > 40:
+        return ""
+    if fi and (fn in fi or fi in fn):
+        return ""
+    if re.sub(r"\D", "", n) == re.sub(r"\D", "", date or "") and date:
+        return ""
+    return n
+
+
+def doc_filename(v, pattern=None, maxlen=110):
+    """Nom de fichier d'un document d'apres le modele (ex. « {date} {type} {emetteur} {numero} »). v : date, year, month, doc_type, issuer, number, client, amount.
+    Les mots repetes et les numeros inutilisables sont retires ; les separateurs vides disparaissent."""
+    pat = (pattern or "").strip() or NAME_PATTERN_DEFAULT
+    date = (v.get("date") or "").strip()
+    vals = {"date": date or str(v.get("year") or "").strip() or "sans-date", "annee": str(v.get("year") or "").strip(), "mois": str(v.get("month") or "").strip(),
+            "type": clean(v.get("doc_type") or ""), "emetteur": clean(v.get("issuer") or ""), "numero": _name_number(v.get("number"), v.get("issuer"), v.get("doc_type"), date),
+            "client": clean(v.get("client") or ""), "valeur": clean(v.get("amount") or "")}
+    s = pat
+    for k in NAME_TOKENS:
+        s = s.replace("{" + k + "}", vals[k])
+    s = re.sub(r"\{[^}]*\}", "", s)
+    s = re.sub(r"(?:\s*[-\u2013_|]\s*){2,}", " - ", s)
+    s = re.sub(r"^[\s\-\u2013_|]+|[\s\-\u2013_|]+$", "", s)
+    s = _squeeze_repeats(clean(s))
+    return safe_name(s or vals["date"], maxlen) + ".pdf"
+
+
+def _title_is_auto(r):
+    """Le titre vient-il du logiciel (type + emetteur + numero, eventuellement tronque a 60 caracteres / avec repetitions) ? Un titre saisi a la main n'est jamais modifie."""
+    t = fold(_squeeze_repeats(clean(r["title"] or "")))
+    if not t:
+        return True
+    auto = fold(_squeeze_repeats(clean(f"{r['doc_type']} {r['issuer']} {r['number']}")))
+    return auto.startswith(t) or t == fold(_squeeze_repeats(clean(f"{r['doc_type']} {r['issuer']}")))
+
+
+def _auto_title(doc_type, issuer, number):
+    return safe_name(f"{doc_type} {issuer} {_name_number(number, issuer, doc_type)}")
+
+
+@_ext
+def name_pattern(self):
+    r = self.conn.execute("SELECT value FROM meta WHERE key='name_pattern'").fetchone()
+    return (r[0] if r and r[0] else NAME_PATTERN_DEFAULT)
+
+
+@_ext
+def set_name_pattern(self, pattern):
+    p = (pattern or "").strip()
+    if not p or not any("{" + k + "}" in p for k in NAME_TOKENS):
+        p = NAME_PATTERN_DEFAULT
+    self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('name_pattern', ?)", (p,))
+    self.conn.commit()
+    return p
+
+
+def _row_name_values(r):
+    return {"date": r["doc_date"] or "", "year": r["year"], "month": r["month"], "doc_type": r["doc_type"], "issuer": r["issuer"], "number": r["number"], "client": _doc_client(r), "amount": r["amount"]}
+
+
+@_ext
+def plan_renames(self, ids=None, limit=None):
+    """Fichiers dont le nom differe du nom calcule : [{'id','old','new','title','new_title'}] (aucune modification)."""
+    pat = self.name_pattern()
+    rows = self.conn.execute("SELECT id, title, doc_type, issuer, number, amount, doc_date, year, month, fields_json, stored_path FROM documents WHERE status='classé' AND COALESCE(stored_path,'')<>''").fetchall()
+    if ids is not None:
+        want = set(ids); rows = [r for r in rows if r["id"] in want]
+    plan = []
+    for r in rows:
+        p = Path(r["stored_path"])
+        if not p.exists():
+            continue
+        new = doc_filename(_row_name_values(r), pat)
+        if new != p.name and not re.fullmatch(re.escape(Path(new).stem) + r" \(\d+\)\.pdf", p.name):          # « nom (1).pdf » = collision deja resolue : on n'y touche plus
+            plan.append({"id": r["id"], "old": str(p), "new": new, "title": r["title"], "new_title": _auto_title(r["doc_type"], r["issuer"], r["number"]) if _title_is_auto(r) else r["title"]})
+            if limit and len(plan) >= limit:
+                break
+    return plan
+
+
+@_ext
+def rename_documents(self, ids=None, progress=None, journal=None):
+    """Renomme les fichiers (archive, original conserve, copie OCR) d'apres le modele de nom et met la base a jour. Retourne {'renamed','already','missing','errors'}."""
+    plan = self.plan_renames(ids)
+    out = {"renamed": 0, "already": 0, "missing": 0, "errors": 0}
+    rows = {r["id"]: r for r in self.conn.execute("SELECT id, original_path, ocr_path FROM documents")} if plan else {}
+    for k, p in enumerate(plan):
+        try:
+            src = Path(p["old"])
+            dest = safe_move(src, src.with_name(p["new"]))
+            r = rows[p["id"]]
+            new_orig, new_ocr = r["original_path"] or "", r["ocr_path"] or ""
+            if new_orig and Path(new_orig).exists():
+                new_orig = str(safe_move(new_orig, Path(new_orig).with_name(dest.name)))
+            if new_ocr and Path(new_ocr).exists() and Path(new_ocr).parent == src.parent:
+                new_ocr = str(safe_move(new_ocr, dest.with_name(Path(new_ocr).stem.replace(src.stem, dest.stem) + Path(new_ocr).suffix) if src.stem in Path(new_ocr).stem else Path(new_ocr)))
+            self.conn.execute("UPDATE documents SET stored_path=?, original_path=?, ocr_path=?, title=? WHERE id=?", (str(dest), new_orig, new_ocr, p["new_title"], p["id"]))
+            if journal is not None:
+                journal.append((p["id"], p["old"], str(dest), r["original_path"] or "", new_orig, r["ocr_path"] or "", new_ocr, p["title"] or "", p["new_title"] or ""))
+            out["renamed"] += 1
+            if out["renamed"] % 50 == 0:
+                self.conn.commit()
+        except Exception:
+            out["errors"] += 1; log_exception(f"Renommage du document #{p['id']}")
+        if progress and k % 10 == 0:
+            progress(int(k * 100 / max(1, len(plan))), f"{k + 1}/{len(plan)} fichiers")
+    self.conn.commit()
+    return out
+
+
+@_ext
+def rename_library(self, progress=None):
+    """Renomme TOUTE la bibliotheque : instantane de la base + journal CSV (pour annuler)."""
+    import csv
+    self.snapshot("renommage_fichiers")
+    journal = []
+    out = self.rename_documents(None, progress, journal)
+    out["journal"] = ""
+    if journal:
+        DIRS["journaux"].mkdir(parents=True, exist_ok=True)
+        jp = DIRS["journaux"] / f"renommage_{datetime.now():%Y%m%d_%H%M%S}.csv"
+        k_ = 1
+        while jp.exists():
+            jp = DIRS["journaux"] / f"renommage_{datetime.now():%Y%m%d_%H%M%S}_{k_}.csv"; k_ += 1
+        with open(jp, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f, delimiter=";"); w.writerow(["id", "ancien_fichier", "nouveau_fichier", "ancien_original", "nouvel_original", "ancien_ocr", "nouvel_ocr", "ancien_titre", "nouveau_titre"]); w.writerows(journal)
+        out["journal"] = str(jp)
+    log(f"Renommage des fichiers : {out}")
+    return out
+
+
+def last_rename_journal():
+    try:
+        return sorted(DIRS["journaux"].glob("renommage_*.csv"), key=lambda p: (p.stat().st_mtime, p.name))[-1]
+    except IndexError:
+        return None
+
+
+@_ext
+def undo_renaming(self, journal=None):
+    """Annule le dernier renommage : rend aux fichiers leur ancien nom et aux documents leur ancien titre."""
+    import csv
+    jp = Path(journal) if journal else last_rename_journal()
+    if not jp or not Path(jp).exists():
+        raise RuntimeError("Aucun journal de renommage à annuler.")
+    with open(jp, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    out = {"restored": 0, "missing": 0, "errors": 0}
+    for r in rows:
+        try:
+            cur = Path(r["nouveau_fichier"])
+            if not cur.exists():
+                out["missing"] += 1; continue
+            back = safe_move(cur, r["ancien_fichier"])
+            orig = r["ancien_original"]
+            if orig and r["nouvel_original"] and Path(r["nouvel_original"]).exists():
+                orig = str(safe_move(r["nouvel_original"], orig))
+            ocr = r["ancien_ocr"]
+            if ocr and r["nouvel_ocr"] and Path(r["nouvel_ocr"]).exists():
+                ocr = str(safe_move(r["nouvel_ocr"], ocr))
+            self.conn.execute("UPDATE documents SET stored_path=?, original_path=?, ocr_path=?, title=? WHERE id=?", (str(back), orig, ocr, r["ancien_titre"], int(r["id"])))
+            out["restored"] += 1
+        except Exception:
+            out["errors"] += 1; log_exception("Annulation du renommage")
+    self.conn.commit()
+    return out

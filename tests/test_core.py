@@ -946,5 +946,79 @@ class TestApprentissageEmplacement(unittest.TestCase):
         self.assertIsNone(K.read_learned_amount(vide, ["i:acme sas|fiche de paie"]))
 
 
+class TestNomsDeFichiers(unittest.TestCase):
+    """13.15 : noms de fichiers propres (sans repetition de l'emetteur), modele personnalisable, renommage de la bibliotheque avec journal et annulation."""
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        self.db = K.Database()
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def _v(self, **kw):
+        v = dict(date="2017-01-31", year="2017", month="01", doc_type="Fiche de paie", issuer="BUREAU 2000 SYSTEMS", number="BUREAU 2000 SYSTEMS BUREAU 2000 SYSTEMS", client="Jean Dupont", amount="1 234,56")
+        v.update(kw); return v
+
+    def test_nom_sans_repetition(self):
+        self.assertEqual(K.doc_filename(self._v()), "2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS.pdf")      # le cas de la capture : emetteur repete par un numero mal lu
+        self.assertEqual(K.doc_filename(self._v(doc_type="Facture", issuer="EDF", number="FA-2017-0042", date="2017-03-02")), "2017-03-02 Facture EDF FA-2017-0042.pdf")
+        self.assertEqual(K.doc_filename(self._v(doc_type="Facture", issuer="EDF", number="EDF EDF")), "2017-01-31 Facture EDF.pdf")
+        self.assertEqual(K.doc_filename(self._v(doc_type="Facture", issuer="Free Free Mobile", number="")), "2017-01-31 Facture Free Mobile.pdf")
+        self.assertEqual(K.doc_filename(self._v(issuer="", number="", doc_type="", date="", year="")), "sans-date.pdf")
+        self.assertNotIn("/", K.doc_filename(self._v(issuer='A/B:C*D?"E')))
+
+    def test_modele_personnalise(self):
+        self.assertEqual(K.doc_filename(self._v(), "{date} {type} - {emetteur} - {client}"), "2017-01-31 Fiche de paie - BUREAU 2000 SYSTEMS - Jean Dupont.pdf")
+        self.assertEqual(K.doc_filename(self._v(client=""), "{date} {type} - {emetteur} - {client}"), "2017-01-31 Fiche de paie - BUREAU 2000 SYSTEMS.pdf")   # separateur vide supprime
+        self.assertEqual(K.doc_filename(self._v(), "{annee}-{mois} {emetteur} {valeur}"), "2017-01 BUREAU 2000 SYSTEMS 1 234,56.pdf")
+        self.assertEqual(self.db.set_name_pattern("n'importe quoi"), K.NAME_PATTERN_DEFAULT)                      # modele sans variable : refuse
+        self.assertEqual(self.db.set_name_pattern("{annee} {emetteur}"), "{annee} {emetteur}")
+        self.assertEqual(self.db.name_pattern(), "{annee} {emetteur}")
+
+    def _doc(self, name, number, title, issuer="BUREAU 2000 SYSTEMS", date="2017-01-31", orig=True):
+        d = self.tmp / "Paie" / "Jean" / date[:4]; d.mkdir(parents=True, exist_ok=True)
+        p = d / name; p.write_bytes(b"%PDF " + name.encode())
+        o = ""
+        if orig:
+            od = self.tmp / "Originaux" / "Paie" / "Jean" / date[:4]; od.mkdir(parents=True, exist_ok=True)
+            op = od / name; op.write_bytes(b"orig"); o = str(op)
+        self.db.conn.execute("INSERT INTO documents(title,issuer,doc_type,number,doc_date,year,month,fields_json,stored_path,original_path,status,sha256,imported_at) VALUES (?,?,?,?,?,?,?,?,?,?,'classé',?,'2026-12-01')",
+                             (title, issuer, "Fiche de paie", number, date, date[:4], date[5:7], '{"client":"Jean Dupont"}', str(p), o, name))
+        self.db.conn.commit()
+        return p
+
+    def test_renommer_la_bibliotheque_et_annuler(self):
+        long_ = "BUREAU 2000 SYSTEMS BUREAU 2000 SYSTEMS"
+        a = self._doc(f"2017-01-31 Fiche de paie {long_}.pdf", long_, f"Fiche de paie {long_}")
+        b = self._doc("2017-10-31 Fiche de paie BUREAU 2000.pdf", "", "Ma fiche perso", issuer="BUREAU 2000", date="2017-10-31")
+        c_ = self._doc("2017-02-28 Fiche de paie BUREAU 2000 SYSTEMS.pdf", "", "Fiche de paie BUREAU 2000 SYSTEMS", date="2017-02-28")   # deja bien nomme
+        d = self._doc("autre nom.pdf", long_, f"Fiche de paie {long_}", orig=False)                                                       # meme nom cible que a -> suffixe (1)
+        plan = self.db.plan_renames()
+        self.assertEqual(sorted(Path(p["old"]).name for p in plan), sorted([a.name, d.name]))                    # b et c_ : deja au bon nom ; plan sans effet sur le disque
+        self.assertTrue(a.exists())
+        out = self.db.rename_library()
+        self.assertEqual((out["renamed"], out["errors"]), (2, 0))
+        self.assertTrue(Path(out["journal"]).exists())
+        rows = {r["id"]: r for r in self.db.conn.execute("SELECT * FROM documents")}
+        names = sorted(Path(r["stored_path"]).name for r in rows.values())
+        self.assertIn("2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS.pdf", names)
+        self.assertIn("2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS (1).pdf", names)                              # collision geree, rien d'ecrase
+        ra = next(r for r in rows.values() if r["original_path"] and "SYSTEMS BUREAU" not in r["original_path"] and r["number"] == long_)
+        self.assertEqual(Path(ra["original_path"]).name, Path(ra["stored_path"]).name)                           # l'original conserve suit
+        self.assertTrue(Path(ra["original_path"]).exists() and Path(ra["stored_path"]).exists())
+        self.assertEqual(ra["title"], "Fiche de paie BUREAU 2000 SYSTEMS")                                        # titre automatique nettoye
+        self.assertEqual(rows[2]["title"], "Ma fiche perso")                                                      # titre saisi a la main : intact
+        self.assertEqual(self.db.rename_documents()["renamed"], 0)                                                # idempotent
+        back = self.db.undo_renaming()
+        self.assertEqual(back["restored"], 2)
+        self.assertTrue(a.exists() and d.exists())
+        self.assertEqual(self.db.conn.execute("SELECT title FROM documents WHERE id=1").fetchone()[0], f"Fiche de paie {long_}")
+
+    def test_import_utilise_le_meme_nom(self):
+        self.db.set_name_pattern("{date} {type} {emetteur}")
+        v = self._v()
+        self.assertEqual(K.doc_filename(v, self.db.name_pattern()), "2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS.pdf")
+
+
 if __name__ == "__main__":
     unittest.main()

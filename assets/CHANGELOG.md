@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.15 (27/12/2026)
+- Noms de fichiers : modèle personnalisable, mots répétés et numéros inutilisables retirés, renommage de toute la bibliothèque avec journal et annulation, fichier renommé après correction d'un champ.
 ## 13.14 (27/12/2026)
 - Mise à jour : script d'installation lancé sans fenêtre (CREATE_NO_WINDOW), sans tube ni « timeout » (cause du blocage sur « find »), liste des processus lue par findstr, pause par ping.
 ## 13.13 (27/12/2026)
