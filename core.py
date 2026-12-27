@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.15 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.16 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.15"
+APP_VERSION = "13.16"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -7314,4 +7314,68 @@ def undo_renaming(self, journal=None):
         except Exception:
             out["errors"] += 1; log_exception("Annulation du renommage")
     self.conn.commit()
+    return out
+
+
+# ================================================================== 13.16 : FAIRE EVOLUER ET ENSEIGNER UN STYLE CONNU
+@_ext
+def update_template(self, tid, name, doc_type, category, anchors, issuer_name="", date_pref="date"):
+    """Modifie les informations d'un style (nom, type, rangement par defaut, mots reperes, emetteur impose, date lue en priorite). Ses signatures sont conservees."""
+    self.conn.execute("UPDATE templates SET name=?, doc_type=?, category=?, anchors=?, issuer_name=?, date_pref=? WHERE id=?", (name, doc_type, category, anchors, issuer_name or "", date_pref or "date", tid))
+    self.conn.commit()
+    log(f"Style modifie : #{tid} {name}")
+
+
+@_ext
+def replace_zones(self, tid, zones):
+    """Remplace les zones d'un style (les zones inchangees sont reecrites telles quelles, logos compris)."""
+    self.conn.execute("DELETE FROM zones WHERE template_id=?", (tid,))
+    for z in zones:
+        self.conn.execute("INSERT INTO zones(template_id,field,label,x0,y0,x1,y1,logo_hash,logo_png,page) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                          (tid, z["field"], z["label"], z["x0"], z["y0"], z["x1"], z["y1"], z.get("logo_hash"), z.get("logo_png"), int(z.get("page") or 0)))
+    self.conn.commit()
+    log(f"Zones du style #{tid} remplacees : {len(zones)} zone(s)")
+
+
+@_ext
+def template_documents(self, tid, limit=40):
+    """Documents classes rattaches a un style (les plus recents d'abord) : [{'id','title','doc_date','stored_path'}] dont le fichier existe."""
+    out = []
+    for r in self.conn.execute("SELECT id, title, doc_date, stored_path FROM documents WHERE template_id=? AND status='classé' AND COALESCE(stored_path,'')<>'' ORDER BY id DESC LIMIT ?", (tid, limit * 3)):
+        if Path(r["stored_path"]).exists():
+            out.append(dict(r))
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _style_score(res, tid):
+    return next((x["score"] for x in res.get("candidates", []) if x["id"] == tid), 0.0)
+
+
+@_ext
+def teach_style(self, tid, paths, progress=None):
+    """Apprend un style connu avec des documents de ce style : chaque document ajoute sa mise en page comme variante et affine les etiquettes fixes du style.
+    Retourne pour chaque document : reconnaissance avant -> apres, valeurs lues par les zones du style (date, valeur finale, emetteur) ou l'erreur."""
+    out = []
+    for k, p in enumerate(paths):
+        item = {"path": str(p), "name": Path(p).name, "before": 0.0, "after": 0.0, "date": "", "amount": "", "issuer": "", "error": ""}
+        try:
+            a0 = analyze_pdf(p, self.templates(), known_issuers=self.known_issuers())
+            item["before"] = _style_score(a0, tid)
+            b = analyze_pdf(p, self.templates(), force_tpl_id=tid, known_issuers=self.known_issuers())
+            if b.get("page_sig"):
+                self.reinforce_template(tid, b.get("page_hash", ""), b["page_sig"])
+            if b.get("pages_sig"):
+                self.reinforce_pages(tid, b["pages_sig"])
+            item.update(date=b.get("date") or "", amount=b.get("amount") or "", issuer=b.get("issuer") or "")
+            READ_CACHE.pop(str(p), None)
+            a1 = analyze_pdf(p, self.templates(), known_issuers=self.known_issuers())
+            item["after"] = _style_score(a1, tid)
+        except Exception as e:
+            log_exception(f"Apprentissage du style #{tid} avec {p}"); item["error"] = str(e)
+        out.append(item)
+        if progress:
+            progress(int((k + 1) * 100 / max(1, len(paths))), f"{k + 1}/{len(paths)} documents")
+    log(f"Style #{tid} enseigne avec {len(paths)} document(s) : " + ", ".join(f"{x['before']:.0%}->{x['after']:.0%}" for x in out))
     return out

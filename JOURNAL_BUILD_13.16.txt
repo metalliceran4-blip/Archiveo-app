@@ -1,4 +1,4 @@
-Journal de build 13.15 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 13.16 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -208,3 +208,7 @@ Journal de build 13.15 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 13.15 (noms de fichiers) ===
 [OK] doc_filename (cas de la capture : emetteur repete -> nom propre ; modele perso ; separateurs vides) ; plan / renommage de la bibliotheque avec fichiers reels : archive + original suivent, titre auto nettoye / titre saisi intact, collision (1), idempotent, journal CSV, annulation ; interface (PySide6 simule) : carte « Nom des fichiers », offre unique ; 74 tests OK
 [NON EXECUTE] renommage sous Windows avec fichiers verrouilles, Qt reel
+
+=== 13.16 (modifier / enseigner un style) ===
+[OK] update_template (signatures conservees), replace_zones (logo conserve, zone deplacee / supprimee), template_documents (fichier absent ecarte), teach_style (analyse simulee : avant -> apres, valeurs lues, variante ajoutee, echantillons +) ; editeur de style (PySide6 simule) : ouverture en modification avec zones existantes, enregistrement (infos, zones, logo, signature) ; 78 tests OK
+[NON EXECUTE] dessin des zones a la souris, lecture reelle de PDF (PyMuPDF), Qt reel

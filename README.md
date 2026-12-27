@@ -1,11 +1,17 @@
-# Archiveo 13.15
+# Archiveo 13.16
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.15.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.16.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.16 (27/12/2026) : faire évoluer un style connu et l'enseigner
+- **✎ Modifier le style...** (page Styles ; aussi par double-clic) : renommer, changer le type et le rangement par défaut, les mots repères, l'**émetteur imposé** et la **date lue en priorité** (date du document ou période). Les zones existantes s'affichent sur un document exemple (un de vos documents déjà classés sous ce style, ou un autre PDF au choix) : supprimez une zone puis redessinez-la, ajoutez-en. Les logos et zones inchangés sont conservés. « Enregistrer » met aussi à jour la **mise en page reconnue** du style avec ce document : le style évolue sans repartir de zéro.
+- **🧠 Enseigner ce style avec d'autres documents...** : avec des PDF choisis ou avec vos documents déjà classés sous ce style. Chaque document ajoute sa mise en page comme variante et affine les étiquettes fixes ; le résultat indique pour chacun la reconnaissance **avant → après** (ex. 62 % → 91 %) et les valeurs lues par les zones (date, valeur finale) pour repérer une zone à refaire.
+- La création d'un style propose aussi l'émetteur imposé et la date prioritaire.
+- Tests : 78.
 
 ## Version 13.15 (27/12/2026) : noms de fichiers propres, et renommage de la bibliothèque
 - **Le défaut des noms trop longs** (« 2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS BUREAU 2000 SYSTE... ») venait d'un *numéro* mal lu qui recopiait l'émetteur. Les noms sont maintenant calculés par un modèle : les mots répétés sont fusionnés, un numéro sans chiffre, trop long ou qui répète l'émetteur est ignoré, et les fiches de paie n'ont jamais de numéro. Résultat : « 2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS.pdf ».

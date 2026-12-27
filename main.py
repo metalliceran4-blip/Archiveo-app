@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.15 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.16 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -1679,10 +1679,13 @@ class StyleWizard(QDialog):
 
 
 class TemplateEditor(QDialog):
-    def __init__(self, parent, db, pdf_path):
+    """Cree un style (tid=None) ou fait evoluer un style connu (tid) : informations, zones a ajouter / supprimer, et mise a jour de sa signature avec le document d'exemple."""
+
+    def __init__(self, parent, db, pdf_path, tid=None):
         super().__init__(parent)
-        self.db, self.zones = db, []
-        self.setWindowTitle("Nouveau style manuel - dessinez les zones"); fit_screen(self, 1320, 820)
+        self.db, self.zones, self.tid = db, [], tid
+        self.tpl = next((x for x in db.templates() if x["id"] == tid), None) if tid else None
+        self.setWindowTitle((f"Modifier le style « {self.tpl['name']} »" if self.tpl else "Nouveau style manuel") + " - dessinez les zones"); fit_screen(self, 1320, 820)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try: self.doc = fitz.open(core.working_copy(pdf_path))
         finally: QApplication.restoreOverrideCursor()
@@ -1694,7 +1697,19 @@ class TemplateEditor(QDialog):
         self.doc_type.addItems(["Facture", "Fiche de paie", "Contrat", "Relevé bancaire", "Impôts", "Assurance", "Justificatif", "Document"])
         self.category = QComboBox(); self.category.addItems(db.categories())
         self.anchors = QLineEdit(); self.anchors.setPlaceholderText("mots repères optionnels, séparés par des virgules")
-        for t, w in (("Nom du style", self.name), ("Type de document", self.doc_type), ("Rangement par défaut", self.category), ("Mots repères", self.anchors)):
+        self.issuer_name = QLineEdit(); self.issuer_name.setPlaceholderText("optionnel : émetteur imposé à tous les documents du style")
+        self.date_pref = QComboBox(); self.date_pref.addItem("La date du document", "date"); self.date_pref.addItem("La période (fin de mois)", "periode")
+        rows = [("Nom du style", self.name), ("Type de document", self.doc_type), ("Rangement par défaut", self.category), ("Mots repères", self.anchors), ("Émetteur du style", self.issuer_name), ("Date lue en priorité", self.date_pref)]
+        if self.tpl:
+            self.sample = QComboBox(); self.samples = db.template_documents(tid)
+            for s in self.samples: self.sample.addItem(f"{s['title'][:40]}  ({s['doc_date'] or '?'})", s["stored_path"])
+            self.sample.addItem("Autre PDF...", "")
+            self.sample.setCurrentIndex(next((k for k in range(self.sample.count()) if self.sample.itemData(k) == str(pdf_path)), self.sample.count() - 1 if not self.samples else 0))
+            self.sample.activated.connect(self.on_sample); rows.insert(0, ("Document exemple", self.sample))
+            self.name.setText(self.tpl["name"]); self.doc_type.setCurrentText(self.tpl.get("doc_type") or ""); self.category.setCurrentText(self.tpl.get("category") or "")
+            self.anchors.setText(self.tpl.get("anchors") or ""); self.issuer_name.setText(self.tpl.get("issuer_name") or "")
+            k = self.date_pref.findData(self.tpl.get("date_pref") or "date"); self.date_pref.setCurrentIndex(k if isinstance(k, int) and k >= 0 else 0)
+        for t, w in rows:
             form.addRow(t, w)
         side.addLayout(form); side.addWidget(label("Zone à dessiner", "h2"))
         self.field = QComboBox()
@@ -1705,7 +1720,14 @@ class TemplateEditor(QDialog):
         self.free_role = QComboBox(); self.free_role.addItem("Zone libre : lire une information (champ personnalisé)", "field"); self.free_role.addItem("Zone libre : mot repère pour reconnaître le style", "anchor")
         side.addWidget(self.field); side.addWidget(self.custom); side.addWidget(self.free_role)
         self.zone_list = QListWidget(); side.addWidget(self.zone_list, 1)
-        for txt, fn, sec in (("Supprimer la zone sélectionnée", self.delete_zone, True), ("Enregistrer le style", self.save, False)):
+        if self.tpl:
+            hint = label("Les zones existantes sont affichées sur le document : supprimez celle à refaire, puis redessinez-la. « Enregistrer » met aussi à jour la mise en page reconnue du style avec ce document.", "muted"); hint.setWordWrap(True); side.addWidget(hint)
+            for z in self.tpl["zones"]:
+                zz = {k: z.get(k) for k in ("field", "label", "x0", "y0", "x1", "y1", "logo_hash", "logo_png")}; zz["page"] = int(z.get("page") or 0); zz["role"] = "field"; zz["item"] = None
+                self.zones.append(zz); pg = zz["page"]
+                self.zone_list.addItem(f"{zz['label']}  ({page_caption(pg)})" if self.nav.n > 1 else zz["label"])
+            self.on_page(0)
+        for txt, fn, sec in (("Supprimer la zone sélectionnée", self.delete_zone, True), ("Enregistrer les modifications" if self.tpl else "Enregistrer le style", self.save, False)):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
             side.addWidget(b)
@@ -1715,6 +1737,19 @@ class TemplateEditor(QDialog):
 
     def showEvent(self, e):
         super().showEvent(e); self.canvas.fit()
+
+    def on_sample(self, idx):
+        path = self.sample.itemData(idx)
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Document exemple", "", "PDF (*.pdf)")
+            if not path: return
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try: nd = fitz.open(core.working_copy(path))
+            finally: QApplication.restoreOverrideCursor()
+        except Exception as e: log_exception("Document exemple du style"); QMessageBox.warning(self, "Style", f"Lecture impossible :\n{e}"); return
+        self.doc = nd; self.canvas.doc = nd; self.nav.n = max(1, len(nd)); self.nav.i = 0; self.nav.update_ui(); self.nav.setVisible(self.nav.n > 1)
+        self.on_page(0)
 
     def zone_real_page(self, z):
         return len(self.doc) - 1 if z["page"] == -1 else z["page"]
@@ -1740,12 +1775,11 @@ class TemplateEditor(QDialog):
             if self.zones[i].get("item") is not None: self.canvas.scene.removeItem(self.zones[i]["item"])
             self.zones.pop(i); self.zone_list.takeItem(i)
 
-    def save(self):
-        if not self.zones or not self.name.text().strip():
-            QMessageBox.warning(self, "Incomplet", "Donnez un nom et dessinez au moins une zone."); return
-        page, out, words = self.doc[0], [], []
+    def collect(self):
+        """Zones a enregistrer et mots reperes, ou None si rien d'exploitable."""
+        out, words = [], []
         for z in self.zones:
-            d = {k: z[k] for k in ("field", "label", "x0", "y0", "x1", "y1", "page")}
+            d = {k: z.get(k) for k in ("field", "label", "x0", "y0", "x1", "y1", "page")}
             if z.get("role") == "anchor":
                 zp = self.doc[self.zone_real_page(z)]
                 try: t = core.zone_text(zp, core.norm_rect(zp, d))[0].strip()
@@ -1753,12 +1787,32 @@ class TemplateEditor(QDialog):
                 if t and len(t) <= 40: words.append(t.lower())
                 continue
             if d["field"] == "logo":
-                zp = self.doc[self.zone_real_page(z)]; r = core.norm_rect(zp, d); d["logo_hash"], d["logo_png"] = core.logo_hash(zp, r), core.crop_png(zp, r)
+                if z.get("logo_png"): d["logo_hash"], d["logo_png"] = z.get("logo_hash"), z["logo_png"]
+                else:
+                    zp = self.doc[self.zone_real_page(z)]; r = core.norm_rect(zp, d); d["logo_hash"], d["logo_png"] = core.logo_hash(zp, r), core.crop_png(zp, r)
             out.append(d)
         anchors = ", ".join([x for x in [self.anchors.text().strip()] if x] + [w for w in words if w not in self.anchors.text().lower()])
         if not out and not anchors:
-            QMessageBox.warning(self, "Incomplet", "Aucune zone à enregistrer : le texte des zones « mot repère » n'a pas pu être lu."); return
-        self.db.save_template(self.name.text().strip(), self.doc_type.currentText(), self.category.currentText(), anchors, out, **style_signature_args(page, self.doc))
+            QMessageBox.warning(self, "Incomplet", "Aucune zone à enregistrer : le texte des zones « mot repère » n'a pas pu être lu."); return None
+        return out, anchors
+
+    def save(self):
+        if not self.zones or not self.name.text().strip():
+            QMessageBox.warning(self, "Incomplet", "Donnez un nom et dessinez au moins une zone."); return
+        got = self.collect()
+        if got is None: return
+        out, anchors = got
+        issuer, dpref = self.issuer_name.text().strip(), self.date_pref.currentData() or "date"
+        if self.tid:
+            self.db.update_template(self.tid, self.name.text().strip(), self.doc_type.currentText(), self.category.currentText(), anchors, issuer, dpref)
+            self.db.replace_zones(self.tid, out)
+            try:
+                page = self.doc[0]
+                self.db.reinforce_template(self.tid, core.page_hash(page), json.dumps(core.label_signature(page), ensure_ascii=False))
+                if len(self.doc) > 1: self.db.reinforce_pages(self.tid, core.pages_signature(self.doc))
+            except Exception: log_exception("Mise a jour de la signature du style")
+        else:
+            self.db.save_template(self.name.text().strip(), self.doc_type.currentText(), self.category.currentText(), anchors, out, date_pref=dpref, issuer_name=issuer, **style_signature_args(self.doc[0], self.doc))
         self.accept()
 
 
@@ -3280,7 +3334,10 @@ class MainWindow(QMainWindow):
         self.tpl_list = QListWidget(); self.tpl_list.setIconSize(QSize(72, 48)); l.addWidget(self.tpl_list, 1); r = QHBoxLayout()
         b1 = QPushButton("＋ Apprendre un style depuis un PDF (manuel)"); b1.clicked.connect(self.new_template)
         b2 = QPushButton("Supprimer le style"); b2.setObjectName("danger"); b2.clicked.connect(self.delete_template)
-        r.addWidget(b1); r.addWidget(b2); r.addStretch(); l.addLayout(r)
+        b3 = QPushButton("✎ Modifier le style..."); b3.setObjectName("secondary"); b3.setToolTip("Renommer, changer le rangement, ajouter / refaire des zones, mettre à jour la mise en page reconnue (double-clic sur un style)"); b3.clicked.connect(self.edit_template)
+        b4 = QPushButton("🧠 Enseigner ce style avec d'autres documents..."); b4.setObjectName("secondary"); b4.setToolTip("Chaque document ajoute sa mise en page au style : il est reconnu plus sûrement ensuite"); b4.clicked.connect(self.teach_template)
+        self.tpl_list.itemDoubleClicked.connect(lambda *_: self.edit_template())
+        r.addWidget(b1); r.addWidget(b3); r.addWidget(b4); r.addWidget(b2); r.addStretch(); l.addLayout(r)
         return w
 
     def page_categories(self):
@@ -4804,6 +4861,49 @@ class MainWindow(QMainWindow):
         if core.fitz is None: return
         f, _ = QFileDialog.getOpenFileName(self, "PDF exemple", "", "PDF (*.pdf)")
         if f and TemplateEditor(self, self.db, f).exec(): self.refresh()
+
+    def edit_template(self):
+        """Fait evoluer un style connu : infos, zones, signature mise a jour avec un document d'exemple."""
+        it = self.tpl_list.currentItem()
+        if not it: QMessageBox.information(self, "Style", "Sélectionnez un style dans la liste."); return
+        if core.fitz is None: return
+        tid = it.data(Qt.UserRole)
+        try: samples = self.db.template_documents(tid, 1)
+        except Exception: log_exception("Documents du style"); samples = []
+        path = samples[0]["stored_path"] if samples else ""
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Document exemple de ce style (aucun document classé n'y est rattaché)", "", "PDF (*.pdf)")
+            if not path: return
+        self.release_previews()
+        try: dlg = TemplateEditor(self, self.db, path, tid)
+        except Exception as e: log_exception("Modifier le style"); QMessageBox.warning(self, "Style", f"Ouverture impossible :\n{e}"); return
+        if dlg.exec() == QDialog.Accepted: self.refresh()
+
+    def teach_template(self):
+        """Apprend un style connu avec d'autres documents (choisis, ou deja classes sous ce style)."""
+        it = self.tpl_list.currentItem()
+        if not it: QMessageBox.information(self, "Style", "Sélectionnez un style dans la liste."); return
+        if core.fitz is None: return
+        tid = it.data(Qt.UserRole); name = it.text().split("\n")[0]
+        box = QMessageBox(self); box.setWindowTitle("Enseigner le style"); box.setText(f"Avec quels documents enseigner le style « {name} » ?\n\nChaque document ajoute sa mise en page au style (variante) et affine ses étiquettes fixes : les prochains documents du même genre seront reconnus plus sûrement, même scannés de travers.")
+        b_files = box.addButton("Choisir des PDF...", QMessageBox.AcceptRole); b_cls = box.addButton("Mes documents déjà classés sous ce style", QMessageBox.AcceptRole); box.addButton("Annuler", QMessageBox.RejectRole)
+        box.exec(); clicked = box.clickedButton()
+        if clicked is b_files:
+            paths, _ = QFileDialog.getOpenFileNames(self, f"Documents du style « {name} »", "", "PDF (*.pdf)")
+        elif clicked is b_cls:
+            paths = [d["stored_path"] for d in self.db.template_documents(tid, 40)]
+            if not paths: QMessageBox.information(self, "Style", "Aucun document classé n'est rattaché à ce style."); return
+        else: return
+        if not paths: return
+        self.release_previews(); QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            def prog(v, msg): self.statusBar().showMessage(f"Apprentissage du style : {msg}", 2000); QApplication.processEvents()
+            res = self.db.teach_style(tid, paths, prog)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Enseigner un style"); QMessageBox.warning(self, "Style", str(e)); return
+        QApplication.restoreOverrideCursor(); core.READ_CACHE.clear(); self.refresh()
+        ok = [x for x in res if not x["error"]]; bad = len(res) - len(ok)
+        lines = "\n".join(f"• {x['name'][:42]} : reconnu à {x['before']:.0%} → {x['after']:.0%}" + (f"  |  date {x['date']}" if x["date"] else "") + (f"  |  valeur {x['amount']}" if x["amount"] else "") for x in ok[:12]) + (f"\n• ... et {len(ok) - 12} autre(s)" if len(ok) > 12 else "")
+        QMessageBox.information(self, "Style enseigné", f"Style « {name} » enseigné avec {len(ok)} document(s)" + (f" ({bad} illisible(s), voir le journal)" if bad else "") + ".\n\n" + lines + "\n\nLes valeurs lues par les zones du style sont indiquées : si l'une est fausse, utilisez « Modifier le style... » pour refaire la zone.")
 
     def delete_template(self):
         it = self.tpl_list.currentItem()

@@ -1020,5 +1020,62 @@ class TestNomsDeFichiers(unittest.TestCase):
         self.assertEqual(K.doc_filename(v, self.db.name_pattern()), "2017-01-31 Fiche de paie BUREAU 2000 SYSTEMS.pdf")
 
 
+class TestEvolutionDuStyle(unittest.TestCase):
+    """13.16 : modifier un style connu (infos, zones) et l'enseigner avec d'autres documents."""
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        self.db = K.Database()
+        self.zone = dict(field="montant", label="Valeur finale", x0=0.6, y0=0.8, x1=0.9, y1=0.85, page=0)
+        self.tid = self.db.save_template("Edf", "Facture", "Factures", "edf", [dict(self.zone), dict(field="logo", label="Logo", x0=0.1, y0=0.05, x1=0.3, y1=0.1, page=0, logo_hash="abc", logo_png=b"PNG")],
+                                         page_hash="h", label_sig="[]", sig_samples=1)
+
+    def test_modifier_les_informations_garde_les_signatures(self):
+        self.db.update_template(self.tid, "EDF facture", "Facture", "Energie", "edf, electricite", "EDF", "periode")
+        t = next(x for x in self.db.templates() if x["id"] == self.tid)
+        self.assertEqual((t["name"], t["category"], t["issuer_name"], t["date_pref"], t["anchors"]), ("EDF facture", "Energie", "EDF", "periode", "edf, electricite"))
+        self.assertEqual((t["page_hash"], t["sig_samples"], len(t["zones"])), ("h", 1, 2))                     # signature et zones intactes
+
+    def test_remplacer_les_zones_conserve_le_logo(self):
+        zs = [dict(z) for z in next(x for x in self.db.templates() if x["id"] == self.tid)["zones"]]
+        zs = [dict(z, y0=0.7, y1=0.75) if z["field"] == "montant" else z for z in zs] + [dict(field="date", label="Date", x0=0.6, y0=0.1, x1=0.9, y1=0.15, page=0)]
+        self.db.replace_zones(self.tid, zs)
+        t = next(x for x in self.db.templates() if x["id"] == self.tid)
+        by = {z["field"]: z for z in t["zones"]}
+        self.assertEqual(sorted(by), ["date", "logo", "montant"])
+        self.assertAlmostEqual(by["montant"]["y0"], 0.7)                                                        # zone deplacee
+        self.assertEqual(by["logo"]["logo_png"], b"PNG")                                                        # logo et empreinte conserves
+        self.db.replace_zones(self.tid, [dict(self.zone)])
+        self.assertEqual(len(next(x for x in self.db.templates() if x["id"] == self.tid)["zones"]), 1)           # zone supprimee
+
+    def test_documents_du_style(self):
+        p = Path(tempfile.mkdtemp()) / "a.pdf"; p.write_bytes(b"%PDF")
+        for i, path in enumerate((str(p), "/inexistant/b.pdf")):
+            self.db.conn.execute("INSERT INTO documents(title,template_id,stored_path,status,sha256,imported_at) VALUES (?,?,?,'classé',?,'2026-12-01')", (f"d{i}", self.tid, path, f"s{i}"))
+        self.db.conn.commit()
+        self.assertEqual([d["title"] for d in self.db.template_documents(self.tid)], ["d0"])                     # fichier absent : ecarte
+
+    def test_enseigner_le_style(self):
+        appels = []
+        def faux_analyze(path, templates, force_tpl_id=None, known_issuers=None, **kw):
+            appels.append((Path(path).name, force_tpl_id))
+            if force_tpl_id is not None:
+                return {"page_sig": json.dumps([["edf", 0.1, 0.1]]), "page_hash": "h2", "date": "2026-11-30", "amount": "84,60", "issuer": "EDF", "candidates": []}
+            apres = any(a[0] == Path(path).name and a[1] == self.tid for a in appels[:-1])
+            return {"candidates": [{"id": self.tid, "score": 0.9 if apres else 0.6}]}
+        old = K.analyze_pdf
+        K.analyze_pdf = faux_analyze
+        try:
+            res = self.db.teach_style(self.tid, ["/x/f1.pdf", "/x/f2.pdf"])
+        finally:
+            K.analyze_pdf = old
+        self.assertEqual([(round(r["before"], 2), round(r["after"], 2)) for r in res], [(0.6, 0.9), (0.6, 0.9)])
+        self.assertEqual((res[0]["date"], res[0]["amount"], res[0]["issuer"]), ("2026-11-30", "84,60", "EDF"))
+        t = next(x for x in self.db.templates() if x["id"] == self.tid)
+        self.assertGreaterEqual(len(json.loads(t["page_hashes"] or "[]")), 2)                                    # la mise en page du document est ajoutee comme variante
+        self.assertGreaterEqual(t["sig_samples"], 2)                                                             # et les etiquettes fixes sont affinees
+
+
 if __name__ == "__main__":
     unittest.main()

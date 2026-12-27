@@ -1,6 +1,6 @@
 ﻿; Installateur Windows d'Archiveo - Inno Setup 6 (gratuit) - genere par creer_installateur.bat
 #ifndef MyVersion
-  #define MyVersion "13.15"
+  #define MyVersion "13.16"
 #endif
 
 [Setup]
