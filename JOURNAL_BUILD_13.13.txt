@@ -1,4 +1,4 @@
-Journal de build 13.12 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 13.13 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -196,3 +196,7 @@ Journal de build 13.12 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 13.12 (apprentissage de l'emplacement de la valeur finale) ===
 [OK] pages simulees (mots + positions) : localisation du net a payer (libelle, colonne, score) ; relecture avec decalage vertical et autre montant ; net imposable / brut non confondus ; 2 confirmations -> 1 position ; confiance (5 lectures justes = « Lecture sure ») ; erreur -> serie a 0 et confirmation retiree ; amorçage depuis 3 documents existants ; PDF sans texte sans plantage ; interface (PySide6 simule) : carte Outils + offre unique ; 68 tests OK
 [NON EXECUTE] PyMuPDF reel (extraction de mots d'un vrai bulletin), rendu Qt reel
+
+=== 13.13 (changer de style) ===
+[OK] detach_styles ; PickStyleDialog (aucun style, style actuel exclu) construit (PySide6 simule) ; restyle_import : autre style -> relecture, aucun style -> analyse sans styles + style refuse memorise, annulation -> inchange ; page Documents (bouton visible) ; 69 tests OK
+[NON EXECUTE] Qt reel, relecture reelle d'un PDF avec un autre style (PyMuPDF absent ici)

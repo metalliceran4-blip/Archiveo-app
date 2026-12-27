@@ -909,6 +909,15 @@ class TestApprentissageEmplacement(unittest.TestCase):
         lr = K.read_learned_amount(_bulletin("2 222,22", y_net=690), K.zone_scopes(None, "ACME SAS", "Fiche de paie"))
         self.assertEqual(lr["value"], "2 222,22")
 
+    def test_detacher_un_style(self):
+        for i in range(3):
+            self.db.conn.execute("INSERT INTO documents(title,template_id,template_score,status,sha256,imported_at) VALUES (?,?,?,'classé',?,'2026-12-01')", (f"d{i}", 5 if i < 2 else None, 0.9, f"s{i}"))
+        self.db.conn.commit()
+        ids = [r[0] for r in self.db.conn.execute("SELECT id FROM documents ORDER BY id")]
+        self.assertEqual(self.db.detach_styles(ids), 2)                                    # seuls les documents qui avaient un style
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM documents WHERE template_id IS NOT NULL").fetchone()[0], 0)
+        self.assertEqual(self.db.detach_styles(ids), 0)
+
     def test_pdf_sans_texte_ne_plante_pas(self):
         vide = _FakeDoc([_FakePage([])])
         r = self.db.learn_field_position("amount", {}, "2 100,00", self._pdf("v.pdf", vide), None, "ACME SAS", "Fiche de paie", bootstrap=True)

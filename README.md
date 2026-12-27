@@ -1,11 +1,16 @@
-# Archiveo 13.12
+# Archiveo 13.13
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.12.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.13.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.13 (27/12/2026) : changer le style d'un document (à l'import et après)
+- **À l'import / au scan** : la fenêtre « Où ranger ce document ? » a un bouton **🔁 Changer de style...** (ou « Rattacher à un style connu... » si aucun style n'a été reconnu). Il ouvre la liste des styles, du plus proche au plus éloigné, **sans le style actuel**, avec trois choix : **✔ Rattacher à ce style** (le document est relu avec ses zones), **∅ Aucun style** (lecture générique) ou **✖ nouveau style** (assistant). Le formulaire se réaffiche avec les valeurs relues. Votre choix est appris : à l'enregistrement, le bon style est renforcé avec la mise en page de ce document.
+- **Documents déjà classés** : bouton **🎨 Changer de style...** visible sous la liste (aussi dans « Plus d'actions »), sur un ou plusieurs documents. Il affiche le style actuel, relit les valeurs avec le style choisi (émetteur, numéro, valeur finale, date, type), propose de **ranger aussi les documents dans le rangement du style** (fichiers déplacés), et déplace les fichiers vers le bon dossier d'année / de destinataire si la date a changé. « Aucun style » détache les documents de leur style sans toucher à leurs valeurs.
+- Tests : 69.
 
 ## Version 13.12 (26/12/2026) : le logiciel apprend où est le salaire net
 - **Principe** : chaque fois que vous validez ou corrigez la valeur finale d'un document (fiche de paie, facture...), Archiveo retrouve où elle est écrite dans le PDF et retient : le **libellé** à gauche (« net à payer avant impôt »), le **rang de la colonne** (le cumul vient après) et la **zone**. Les lectures suivantes se font à cet endroit.

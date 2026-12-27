@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.12 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.13 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.12"
+APP_VERSION = "13.13"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -7083,6 +7083,17 @@ def learn_from_existing(self, progress=None, limit=None):
     self.refresh_learned()
     log(f"Apprentissage depuis les documents existants : {out}")
     return out
+
+
+@_ext
+def detach_styles(self, ids):
+    """Detache des documents de leur style (valeurs et rangement inchanges). Retourne le nombre de documents."""
+    n = 0
+    for i in ids or []:
+        n += self.conn.execute("UPDATE documents SET template_id=NULL, template_score=NULL WHERE id=? AND template_id IS NOT NULL", (i,)).rowcount
+        self.log_action("style", i, "Détaché de son style")
+    self.conn.commit()
+    return n
 
 
 @_ext

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.12 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.13 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -1766,6 +1766,7 @@ class ValidateDialog(QDialog):
     LATER = 2
     RETOUCH = 3
     RESCAN = 5
+    RESTYLE = 6
 
     def __init__(self, parent, db, a, index, total):
         super().__init__(parent); self.db, self.a = db, a; self.picked_zones = {}
@@ -1786,6 +1787,12 @@ class ValidateDialog(QDialog):
                 lay.addWidget(label("↺ Titre, rangement, organisation, type, client et règle de conservation repris de votre dernier classement pour ce style.", "muted"))
         else:
             lay.addWidget(label("Analyse générique (style non mémorisé). Vérifiez les champs.", "muted"))
+        try: has_styles = db.conn.execute("SELECT COUNT(*) FROM templates").fetchone()[0] > 0
+        except Exception: has_styles = False
+        if has_styles:
+            b_style = QPushButton("🔁 Changer de style..." if a["template_id"] else "🔁 Rattacher à un style connu..."); b_style.setObjectName("secondary")
+            b_style.setToolTip("Le style proposé n'est pas le bon ? Choisissez-en un autre (ou aucun) : le document est relu avec ses zones, et Archiveo apprend de votre choix.")
+            b_style.clicked.connect(lambda: self.done(self.RESTYLE)); lay.addWidget(b_style)
         lay.addWidget(label(f"{a['pages']} page(s) - OCR : {'oui' if a['ocr'] else 'non'}", "muted"))
         if a.get("scan_info"):
             lay.addWidget(label("🧹 Mode vieux scans : " + a["scan_info"], "muted"))
@@ -2713,17 +2720,19 @@ def load_doc_preview(view, a):
 class PickStyleDialog(QDialog):
     """Rattacher un document a un style deja connu (les plus proches en premier). choice = ('tpl', id) | ('new',) | ('later',) | None."""
 
-    def __init__(self, parent, db, a, index=0, total=0, allow_new=True, allow_later=True):
+    def __init__(self, parent, db, a, index=0, total=0, allow_new=True, allow_later=True, allow_none=False, current=None):
         super().__init__(parent); self.choice = None; self.db = db
         self.setWindowTitle("Rattacher à un style connu" + (f" ({index}/{total})" if total else "") + f" - {a['original_name']}"); fit_screen(self, 1280, 860, 980, 620)
         outer = QHBoxLayout(self)
         self.preview = ComparePdfPreview(); load_doc_preview(self.preview, a); outer.addWidget(self.preview, 5)
-        side = QVBoxLayout(); side.addWidget(label("Ce document ressemble-t-il à un style connu ?", "h2")); side.addWidget(label(a["original_name"], "muted"))
+        side = QVBoxLayout(); side.addWidget(label("Ce document ressemble-t-il à un style connu ?" if current is None else "Choisir un autre style", "h2")); side.addWidget(label(a["original_name"], "muted"))
+        cur_name = next((t["name"] for t in db.templates() if t["id"] == current), "") if current else ""
+        if current is not None: side.addWidget(label(f"Style actuel : {cur_name or 'aucun'} (non proposé ci-dessous)" if cur_name else "Ce document n'a pas de style.", "warn"))
         side.addWidget(label("Les styles sont classés du plus proche au plus éloigné (mise en page, étiquettes, logo et texte habituel du style). Si le document est un scan décalé ou mal cadré, choisissez simplement son style : Archiveo l'apprend et le reconnaîtra mieux la prochaine fois.", "muted"))
         self.lst = QListWidget(); side.addWidget(self.lst, 1)
         cands = {x["id"]: x for x in a.get("candidates", [])}
         tpls = db.templates()
-        rows = sorted([t for t in tpls if t["id"] != a.get("declined")], key=lambda t: -cands.get(t["id"], {}).get("score", 0.0))
+        rows = sorted([t for t in tpls if t["id"] != a.get("declined") and t["id"] != current], key=lambda t: -cands.get(t["id"], {}).get("score", 0.0))
         for t in rows:
             cd = cands.get(t["id"], {}); sc = cd.get("score", 0.0)
             it = QListWidgetItem(f"{sc:.0%}   {t['name']}\n      {t.get('doc_type') or ''}  →  {t.get('category') or ''}" + (f"   |   {t['issuer_name']}" if t.get("issuer_name") else "")); it.setData(Qt.UserRole, t["id"])
@@ -2736,6 +2745,8 @@ class PickStyleDialog(QDialog):
         b1 = QPushButton("✔ Rattacher à ce style"); b1.clicked.connect(self.pick); side.addWidget(b1)
         if allow_new:
             b2 = QPushButton("✖ Aucun : c'est un nouveau style"); b2.setObjectName("secondary"); b2.clicked.connect(lambda: (setattr(self, "choice", ("new",)), self.reject())); side.addWidget(b2)
+        if allow_none:
+            b5 = QPushButton("∅ Aucun style (lecture générique)"); b5.setObjectName("secondary"); b5.setToolTip("Le document n'appartient à aucun style : les valeurs sont lues sans zones apprises."); b5.clicked.connect(lambda: (setattr(self, "choice", ("none",)), self.accept())); side.addWidget(b5)
         if allow_later:
             b3 = QPushButton("⏳ Plus tard (mettre en attente)"); b3.setObjectName("secondary"); b3.clicked.connect(lambda: (setattr(self, "choice", ("later",)), self.reject())); side.addWidget(b3)
         if not allow_new:
@@ -3190,12 +3201,12 @@ class MainWindow(QMainWindow):
         self._prev_timer = QTimer(self); self._prev_timer.setSingleShot(True); self._prev_timer.setInterval(120); self._prev_timer.timeout.connect(self.show_doc_preview)
         self.table.currentCellChanged.connect(lambda *_: self._prev_timer.start())
         r = QHBoxLayout()
-        for txt, fn, sec in (("Ouvrir le PDF", self.open_selected, False), ("Classer / déplacer...", self.reclassify, True), ("Détails / étiquettes...", self.open_details, True)):
+        for txt, fn, sec in (("Ouvrir le PDF", self.open_selected, False), ("Classer / déplacer...", self.reclassify, True), ("🎨 Changer de style...", self.apply_style_selected, True), ("Détails / étiquettes...", self.open_details, True)):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
             r.addWidget(b)
         bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
-        for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Appliquer un style...", self.apply_style_selected),
+        for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Changer de style...", self.apply_style_selected),
                           ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending)):
             menu.addAction(lab_, fn_)
         for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
@@ -4544,7 +4555,7 @@ class MainWindow(QMainWindow):
         self.db.update_document(d["id"], category=cat, stored_path=str(dest), status="classé"); self.db.log_action("déplacement", d["id"], f"{d['category']} -> {cat}"); log(f"Document deplace vers {cat} : {dest}"); self.refresh()
 
     def apply_style_selected(self):
-        """Rattache des documents deja classes (style inconnu ou mal reconnu) a un style connu : relit leurs champs avec ses zones et affine le style."""
+        """Change le style de documents deja classes (style mal reconnu) : relit leurs champs avec les zones du style choisi, affine le style, propose de les ranger comme ce style ; ou les detache de tout style."""
         rows = [r for r in self.selected_rows() if r]
         if not rows:
             d = self.selected(); rows = [d] if d else []
@@ -4555,9 +4566,15 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QApplication.restoreOverrideCursor(); log_exception("Appliquer un style"); QMessageBox.warning(self, "Style", f"Lecture impossible :\n{e}"); return
         QApplication.restoreOverrideCursor()
-        pk = PickStyleDialog(self, self.db, a, allow_new=False, allow_later=False)
-        if pk.exec() != QDialog.Accepted or not pk.choice or pk.choice[0] != "tpl": return
-        tid = pk.choice[1]; n = bad = 0
+        cur = rows[0]["template_id"] if len({r["template_id"] for r in rows}) == 1 else None
+        pk = PickStyleDialog(self, self.db, a, allow_new=False, allow_later=False, allow_none=True, current=cur)
+        if pk.exec() != QDialog.Accepted or not pk.choice: return
+        if pk.choice[0] == "none":
+            if QMessageBox.question(self, "Style", f"Détacher {len(rows)} document(s) de leur style ?\nLes valeurs et le rangement ne changent pas ; le style ne sera plus appliqué à ces documents.") != QMessageBox.Yes: return
+            n = self.db.detach_styles([r["id"] for r in rows]); QMessageBox.information(self, "Style", f"{n} document(s) détaché(s) de leur style."); self.refresh(); return
+        if pk.choice[0] != "tpl": return
+        tid = pk.choice[1]; n = bad = 0; ids = []
+        tpl = next((t for t in self.db.templates() if t["id"] == tid), {})
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             for r in rows:
@@ -4571,10 +4588,18 @@ class MainWindow(QMainWindow):
                     if b.get("doc_type"): kw["doc_type"] = b["doc_type"]
                     self.db.update_document(r["id"], **kw)
                     if b.get("page_sig") and n < 5: self.db.reinforce_template(tid, b.get("page_hash", ""), b["page_sig"])
-                    self.db.log_action("style", r["id"], f"Rattaché au style #{tid}"); n += 1
+                    self.db.log_action("style", r["id"], f"Rattaché au style #{tid}" + (f" (avant : #{r['template_id']})" if r["template_id"] else "")); n += 1; ids.append(r["id"])
                 except Exception: log_exception(f"Style sur {r['id']}"); bad += 1
         finally: QApplication.restoreOverrideCursor()
-        QMessageBox.information(self, "Style", f"{n} document(s) rattaché(s) au style choisi" + (f" ({bad} échec(s), voir le journal)." if bad else ".") + "\nLe rangement n'a pas changé : utilisez « Classer / déplacer... » si besoin.")
+        mv = 0; ranger = False
+        if ids and tpl.get("category") and any(r["category"] != tpl["category"] for r in rows) and QMessageBox.question(self, "Rangement", f"Le style « {tpl.get('name')} » range ses documents dans « {tpl['category']} ».\n\nRanger aussi ces documents dans « {tpl['category']} » (fichiers déplacés) ?") == QMessageBox.Yes:
+            for i_ in ids: self.db.update_document(i_, category=tpl["category"])
+            ranger = True
+        if ids:
+            self.release_previews()
+            try: mv = self.db.relocate_documents(ids)["moved"]
+            except Exception: log_exception("Rangement apres changement de style")
+        QMessageBox.information(self, "Style", f"{n} document(s) rattaché(s) au style « {tpl.get('name', '')} »" + (f" ({bad} échec(s), voir le journal)" if bad else "") + (f" ; {mv} fichier(s) rangé(s) dans le bon dossier" if mv else "") + (" ; rangement du style appliqué." if ranger else ".") + "\nValeurs relues avec les zones du style ; le style en est affiné.")
         self.refresh()
 
     def fix_dates(self):
@@ -4874,6 +4899,28 @@ class MainWindow(QMainWindow):
         b["confirmed"] = True
         return b
 
+    def restyle_import(self, a, i, total):
+        """Le style propose est faux : choix d'un autre style, d'aucun style, ou d'un nouveau ; le document est relu avec ce choix et le formulaire reaffiche."""
+        pk = PickStyleDialog(self, self.db, a, i, total, allow_new=True, allow_later=False, allow_none=True, current=a.get("template_id"))
+        pk.exec(); ch = pk.choice
+        try:
+            if ch and ch[0] == "tpl":
+                log(f"Changement de style a l'import : #{a.get('template_id')} -> #{ch[1]} ({a['original_name']})")
+                return self.attach_style(a, ch[1])
+            if ch and ch[0] == "none":
+                log(f"Style retire a l'import : #{a.get('template_id')} ({a['original_name']})")
+                b = core.analyze_pdf(a["path"], [], known_issuers=self.db.known_issuers(), orig_path=a.get("original_path") or None); b["declined"] = a.get("template_id")
+                return b
+            if ch and ch[0] == "new":
+                wz = StyleWizard(self, self.db, a, i, total); res_wz = wz.exec()
+                if getattr(wz, "picked", None): return self.attach_style(a, wz.picked)
+                if res_wz == QDialog.Accepted and wz.template_id:
+                    self.new_styles += 1
+                    return core.analyze_pdf(a["path"], self.db.templates(), force_tpl_id=wz.template_id, known_issuers=self.db.known_issuers(), orig_path=a.get("original_path") or None)
+        except Exception as e:
+            log_exception("Changement de style"); QMessageBox.warning(self, "Style", f"Changement impossible :\n{e}")
+        return a
+
     def resolve_style(self, a, i, total):
         if a["status"] == "similar":
             ans = self.ask_same_style(a, i, total)
@@ -4926,6 +4973,8 @@ class MainWindow(QMainWindow):
                 except Exception: log_exception("Recherche de doublon"); a["near_dup"] = None
                 dlg = ValidateDialog(self, self.db, a, i, len(valid)); res = dlg.exec()
                 if res == ValidateDialog.RESCAN: rescan = dlg.rescan_settings; break
+                if res == ValidateDialog.RESTYLE:
+                    a = self.restyle_import(a, i, len(valid)); continue
                 if res != ValidateDialog.RETOUCH: break
                 st = ScanStudio(self, a["path"])
                 if st.exec() == QDialog.Accepted and st.result_path:

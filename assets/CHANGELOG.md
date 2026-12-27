@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.13 (27/12/2026)
+- Changement de style : bouton dans la fenêtre d'import (autre style, aucun style, nouveau style) et bouton visible pour les documents déjà classés (relecture des valeurs, rangement du style, déplacement des fichiers, détachement).
 ## 13.12 (26/12/2026)
 - Apprentissage de l'emplacement de la valeur finale (libellé, colonne, zone) par style et par émetteur : relecture au même endroit, confiance croissante (« ✔ Lecture sûre »), désapprentissage en cas d'erreur, amorçage depuis les documents déjà classés ; « salaire net » reconnu comme libellé.
 ## 13.11 (26/12/2026)
