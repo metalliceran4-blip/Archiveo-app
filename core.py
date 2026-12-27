@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.13 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.14 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.13"
+APP_VERSION = "13.14"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -2259,14 +2259,18 @@ def build_update_script(app, new, bak, version, log_file, purge_new=True, action
     purge = 'rmdir /s /q "%NEW%" 2>nul' if purge_new else "rem sauvegarde conservee"
     jour = journal or log_file
     mark = marker or (str(Path(str(log_file)).parent / "resultat_mise_a_jour.txt"))
+    # Aucun « tube » (|) : « tasklist | find » se bloquait dans un script lance sans console (find attendait l'entree a l'infini, fenetre noire figee).
+    # La liste des processus va dans un fichier, lu par findstr ; la pause se fait avec ping (« timeout » refuse de tourner sans console).
     if pid:
-        wait = (f'tasklist /FI "PID eq {pid}" /FO CSV /NH 2>nul | find """{pid}""" >nul\n'
+        wait = (f'tasklist /FI "PID eq {pid}" /FO LIST > "%TMPW%" 2>nul\n'
+                f'findstr /R /C:"PID *: *{pid}$" "%TMPW%" >nul 2>&1\n'
                 'if errorlevel 1 goto go\n'
                 'set /a N+=1\n'
                 f'if %N% EQU 15 call :jlog "Archiveo ne se ferme pas : arret force du processus {pid}"\n'
                 f'if %N% EQU 15 taskkill /F /PID {pid} >nul 2>&1')
     else:
-        wait = """tasklist /FI "IMAGENAME eq Archiveo.exe" 2>nul | find /I "Archiveo.exe" >nul
+        wait = """tasklist /FI "IMAGENAME eq Archiveo.exe" /FO LIST > "%TMPW%" 2>nul
+findstr /I /C:"Archiveo.exe" "%TMPW%" >nul 2>&1
 if errorlevel 1 goto go
 set /a N+=1"""
     return f"""@echo off
@@ -2277,14 +2281,16 @@ set "BAK={bak}"
 set "LOG={log_file}"
 set "JOUR={jour}"
 set "MARK={mark}"
+set "TMPW=%TEMP%\\archiveo_attente.txt"
 call :jlog "{action} {APP_VERSION} vers {version} : attente de la fermeture d'Archiveo"
 set /a N=0
 :wait
 {wait}
 if %N% GTR 45 goto timeout
-timeout /t 1 /nobreak >nul
+ping -n 2 127.0.0.1 >nul
 goto wait
 :go
+del "%TMPW%" >nul 2>&1
 call :jlog "Archiveo ferme : sauvegarde de la version actuelle"
 robocopy "%APP%" "%BAK%" /E /R:2 /W:1 /XD "%APP%\\Data" /XF Archiveo.log /NFL /NDL /NJH /NJS /NP >nul
 set "RC=%errorlevel%"
@@ -2361,7 +2367,20 @@ def apply_update(zip_path, version):
     script = build_update_script(APP, ex, bak, version, LOG_FILE, pid=os.getpid(), journal=jour, marker=mark)
     bat.write_text(script.replace("\n", "\r\n"), encoding="oem" if os.name == "nt" else "utf-8", errors="replace")
     log(f"Lancement du script de mise a jour : {bat} (sauvegarde : {bak} ; journal : {jour})")
-    subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x00000008 | 0x00000200, close_fds=True)
+    spawn_update_script(bat)
+
+
+def spawn_update_script(bat):
+    """Lance le script d'installation SANS fenetre console visible (CREATE_NO_WINDOW), detache d'Archiveo, entree / sorties vers le neant (un script lance avec DETACHED_PROCESS ouvrait une fenetre
+    par commande et les commandes qui lisent l'entree restaient bloquees). Sort du « job » du parent si Windows l'autorise."""
+    base = 0x08000000 | 0x00000200            # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    last = None
+    for extra in (0x01000000, 0):             # CREATE_BREAKAWAY_FROM_JOB d'abord, puis sans
+        try:
+            return subprocess.Popen(["cmd", "/c", str(bat)], creationflags=base | extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        except OSError as e:
+            last = e
+    raise last
 
 
 def read_update_result():
@@ -2400,7 +2419,7 @@ def rollback_update():
     script = build_update_script(APP, src, bak, ver, LOG_FILE, purge_new=False, action="Retour a la version precedente", pid=os.getpid(), journal=jour, marker=mark)
     bat.write_text(script.replace("\n", "\r\n"), encoding="oem" if os.name == "nt" else "utf-8", errors="replace")
     log(f"Retour a la version precedente : {bat} (source : {src}, sauvegarde actuelle : {bak})")
-    subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x00000008 | 0x00000200, close_fds=True)
+    spawn_update_script(bat)
     return ver
 
 

@@ -1,4 +1,4 @@
-Journal de build 13.13 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 13.14 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -200,3 +200,7 @@ Journal de build 13.13 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 13.13 (changer de style) ===
 [OK] detach_styles ; PickStyleDialog (aucun style, style actuel exclu) construit (PySide6 simule) ; restyle_import : autre style -> relecture, aucun style -> analyse sans styles + style refuse memorise, annulation -> inchange ; page Documents (bouton visible) ; 69 tests OK
 [NON EXECUTE] Qt reel, relecture reelle d'un PDF avec un autre style (PyMuPDF absent ici)
+
+=== 13.14 (mise a jour bloquee sur « find ») ===
+[OK] script .bat : aucun tube, tasklist /FO LIST vers fichier + findstr /R « PID *: *N$ », ping -n 2, ASCII ; lancement CREATE_NO_WINDOW (repli sans breakaway), stdin/stdout/stderr DEVNULL ; 70 tests OK
+[NON EXECUTE] cmd / tasklist / findstr / ping sous Windows, installation reelle

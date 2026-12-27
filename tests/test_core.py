@@ -361,8 +361,11 @@ class TestMiseAJour(unittest.TestCase):
         self.assertIn('rmdir /s /q "%NEW%"', s)
         self.assertIn("goto rollback", s)
         sp = K.build_update_script("C:\\App", "C:\\New", "C:\\Bak", "99.0", "C:\\log.txt", pid=4321, journal="C:\\j.txt", marker="C:\\r.txt")
-        self.assertIn('/FO CSV /NH', sp)                                       # attente par PID exact (« "4321" »), pas de faux positif
-        self.assertIn('find """4321"""', sp)
+        self.assertIn('tasklist /FI "PID eq 4321" /FO LIST > "%TMPW%"', sp)       # attente par PID exact, liste ecrite dans un fichier
+        self.assertIn('findstr /R /C:"PID *: *4321$" "%TMPW%"', sp)            # « PID: » ou « PID : » (Windows en francais), pas de faux positif sur la memoire
+        self.assertNotIn("|", sp)                                              # aucun tube : « tasklist | find » se bloquait sans console
+        self.assertNotIn("timeout /t", sp)                                     # « timeout » refuse de tourner sans console : pause par ping
+        self.assertIn("ping -n 2 127.0.0.1", sp)
         self.assertIn("taskkill /F /PID 4321", sp)                             # arret force si Archiveo ne se ferme pas
         self.assertIn("/R:3 /W:2", sp)                                         # fichiers verrouilles : nouvelles tentatives
         self.assertIn('>"%MARK%" echo ok', sp)
@@ -416,6 +419,24 @@ class TestMiseAJour(unittest.TestCase):
             self.assertIn("hors GitHub", " ".join(K.diagnose_update("https://monsite.fr/update.json")))
         finally:
             K._http_json = old
+
+    def test_lancement_du_script_sans_fenetre(self):
+        lance = {}
+        class FauxPopen:
+            def __init__(self, cmd, **kw):
+                lance.update(kw); lance["cmd"] = cmd
+                if kw["creationflags"] & 0x01000000:
+                    raise OSError("sortie du job refusee")
+        old = K.subprocess.Popen
+        K.subprocess.Popen = FauxPopen
+        try:
+            K.spawn_update_script("C:\\x.bat")
+        finally:
+            K.subprocess.Popen = old
+        self.assertTrue(lance["creationflags"] & 0x08000000)                   # CREATE_NO_WINDOW : aucune fenetre noire
+        self.assertFalse(lance["creationflags"] & 0x00000008)                  # plus de DETACHED_PROCESS (une fenetre par commande, entree invalide)
+        self.assertFalse(lance["creationflags"] & 0x01000000)                  # repli sans CREATE_BREAKAWAY_FROM_JOB quand Windows le refuse
+        self.assertIs(lance["stdin"], K.subprocess.DEVNULL)
 
     def test_resultat_de_mise_a_jour_et_precontroles(self):
         jour, mark = K.update_paths()

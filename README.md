@@ -1,11 +1,17 @@
-# Archiveo 13.13
+# Archiveo 13.14
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.13.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.14.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.14 (27/12/2026) : la mise à jour ne se bloque plus sur une fenêtre noire « find "…" »
+- **Cause** : le script d'installation était lancé *sans console* (DETACHED_PROCESS). Windows ouvrait alors une fenêtre noire par commande, et la commande `tasklist | find "PID"` restait bloquée à attendre une entrée qui n'arrivait jamais : la mise à jour ne démarrait pas.
+- **Correction** : (1) le script est lancé avec **CREATE_NO_WINDOW** (aucune fenêtre), détaché d'Archiveo (sortie du « job » du parent si Windows l'autorise), entrée et sorties vers le néant ; (2) plus aucun tube : la liste des processus est écrite dans un fichier relu par `findstr` (« PID: » ou « PID : » selon la langue de Windows) ; (3) la pause utilise `ping` au lieu de `timeout`, qui refuse de tourner sans console ; (4) l'arrêt forcé après 15 s et l'abandon après 45 s restent actifs, donc plus de blocage infini.
+- **Dépannage d'une mise à jour déjà bloquée** : fermer la fenêtre noire ; terminer « Archiveo » dans le Gestionnaire des tâches s'il y reste ; relancer Archiveo (rien n'a été modifié : le blocage a lieu avant toute copie) ; installer la nouvelle version avec l'installateur `Archiveo_Setup_X.exe` de la page des versions (le dossier Data est conservé). Cette installation manuelle est nécessaire **une fois** : une copie plus ancienne génère encore l'ancien script.
+- Tests : 70.
 
 ## Version 13.13 (27/12/2026) : changer le style d'un document (à l'import et après)
 - **À l'import / au scan** : la fenêtre « Où ranger ce document ? » a un bouton **🔁 Changer de style...** (ou « Rattacher à un style connu... » si aucun style n'a été reconnu). Il ouvre la liste des styles, du plus proche au plus éloigné, **sans le style actuel**, avec trois choix : **✔ Rattacher à ce style** (le document est relu avec ses zones), **∅ Aucun style** (lecture générique) ou **✖ nouveau style** (assistant). Le formulaire se réaffiche avec les valeurs relues. Votre choix est appris : à l'enregistrement, le bon style est renforcé avec la mise en page de ce document.

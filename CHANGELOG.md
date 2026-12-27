@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.14 (27/12/2026)
+- Mise à jour : script d'installation lancé sans fenêtre (CREATE_NO_WINDOW), sans tube ni « timeout » (cause du blocage sur « find »), liste des processus lue par findstr, pause par ping.
 ## 13.13 (27/12/2026)
 - Changement de style : bouton dans la fenêtre d'import (autre style, aucun style, nouveau style) et bouton visible pour les documents déjà classés (relecture des valeurs, rangement du style, déplacement des fichiers, détachement).
 ## 13.12 (26/12/2026)
