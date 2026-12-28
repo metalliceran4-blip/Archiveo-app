@@ -19,7 +19,7 @@ sys.excepthook = _crash
 
 try:
     from PySide6.QtCore import Qt, QThread, Signal, QRectF, QUrl, QSettings, QSize, QTimer, QObject, QEvent
-    from PySide6.QtGui import QIcon, QPixmap, QImage, QPainter, QColor, QPen, QBrush, QFont, QDesktopServices, QPainterPath
+    from PySide6.QtGui import QIcon, QPixmap, QImage, QPainter, QColor, QPen, QBrush, QFont, QDesktopServices, QPainterPath, QKeySequence, QShortcut
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit, QComboBox,
         QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QTextEdit, QFileDialog, QMessageBox, QInputDialog,
@@ -80,6 +80,9 @@ def make_style(t):
     QProgressBar::chunk {{ background:{t['accent']}; border-radius:5px; }}
     QFrame#drop {{ border:2px dashed {t['border']}; border-radius:10px; background:{t['bg']}; }}
     """
+
+
+import ui14                                   # noqa : fenetres Archiveo 14 (controle, trous, historique des styles, synthese, integrite, tableau de validation)
 
 
 def card():
@@ -1949,7 +1952,7 @@ class ValidateDialog(QDialog):
         rcol = QVBoxLayout(); outer.addLayout(rcol, 7)
         body = QWidget(); body.setMinimumWidth(430); lay = QVBoxLayout(body)
         sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(body); sc.setFrameShape(QFrame.NoFrame); rcol.addWidget(sc, 1)
-        lay.addWidget(label(a["original_name"], "h2"))
+        lay.addWidget(label(f"Import  ›  {a['original_name']}  ›  Validation", "h2"))
         if a["template_id"]:
             lay.addWidget(label(f"✔ Style reconnu : {a['template_name']} (confiance {a['template_score']:.0%}) - champs lus automatiquement", "muted"))
             if a.get("score_detail"):
@@ -1965,6 +1968,9 @@ class ValidateDialog(QDialog):
             b_style.setToolTip("Le style proposé n'est pas le bon ? Choisissez-en un autre (ou aucun) : le document est relu avec ses zones, et Archiveo apprend de votre choix.")
             b_style.clicked.connect(lambda: self.done(self.RESTYLE)); lay.addWidget(b_style)
         self.learn_note = label("", "step"); self.learn_note.setWordWrap(True); self.learn_note.setVisible(False); lay.addWidget(self.learn_note)
+        if a.get("coherence"):
+            w_ = label("⚠ Incohérence : " + " ; ".join(a["coherence"]) + ". Vérifiez la valeur finale et la date avant de classer.", "warn"); w_.setWordWrap(True); lay.addWidget(w_)
+        self.build_style_panel(lay)
         if a.get("learn_note"): self.set_learn_note("✔ Appris : " + a["learn_note"] + ". Le document a été relu avec ce nouvel apprentissage ; vos saisies sont conservées.")
         lay.addWidget(label(f"{a['pages']} page(s) - OCR : {'oui' if a['ocr'] else 'non'}", "muted"))
         if a.get("scan_info"):
@@ -2041,11 +2047,14 @@ class ValidateDialog(QDialog):
         mn.addAction("🧠 Apprendre cette valeur finale maintenant", lambda: self.start_learn("value"))
         if a["template_id"]: mn.addAction("🧹 Voir / oublier l'apprentissage du style...", lambda: self.start_learn("learning"))
         b_learn.setMenu(mn); btns.addWidget(b_learn)
-        for txt, fn, sec in (("Retoucher le scan…", lambda: self.done(self.RETOUCH), True), ("Ignorer", self.reject, True), (later_txt, lambda: self.done(self.LATER), True), ("Classer ici", self.accept, False)):
+        for txt, fn, sec in (("Retoucher le scan…", lambda: self.done(self.RETOUCH), True), ("Ignorer", self.reject, True), (later_txt, lambda: self.done(self.LATER), True), ("Classer ici (Ctrl+Entrée)", self.accept, False)):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
             btns.addWidget(b)
         rcol.addLayout(btns)
+        rcol.addWidget(label("Ctrl+Entrée : classer   ·   Échap : ignorer   ·   Ctrl+L : classer plus tard   ·   🧠 Apprentissage : zones, valeur finale, oubli, historique", "muted"))
+        for key, fn in (("Ctrl+Return", self.accept), ("Ctrl+Enter", self.accept), ("Ctrl+L", lambda: self.done(self.LATER))):
+            sc_ = QShortcut(QKeySequence(key), self); sc_.activated.connect(fn)
 
     def alt_row(self, edit, alts, current="", on_pick=None):
         """Champ + liste « autres propositions » trouvees dans le document (dates, emetteurs, numeros, valeurs)."""
@@ -2063,6 +2072,24 @@ class ValidateDialog(QDialog):
 
     def pick_date(self, d):
         self.date.setText(d["iso"] or ""); self.year.setText(d["year"]); self.month.setText(d["month"])
+
+    def build_style_panel(self, lay):
+        """« Atelier de lecture » : ce que le style a appris, champ par champ (part de lectures justes et série en cours), et les actions d'apprentissage."""
+        a = self.a; tid = a.get("template_id"); box = card(); v = QVBoxLayout(box)
+        v.addWidget(label("Ce que le style a appris" if tid else "Aucun style reconnu : rien n'est encore appris pour ce document", "h2"))
+        if tid:
+            for f, lab in (("date", "Date"), ("issuer", "Émetteur"), ("number", "Numéro"), ("amount", "Valeur finale"), ("client", "Client")):
+                t = self.db.trust_of(tid, f); n = t["ok"] + t["ko"]; row = QHBoxLayout(); lb = label(lab, "muted"); lb.setFixedWidth(100); row.addWidget(lb)
+                bar = QProgressBar(); bar.setRange(0, 100); bar.setValue(int(round(100 * t["rate"])) if n else 0); bar.setFixedHeight(18); bar.setTextVisible(True)
+                bar.setFormat(f"{int(round(100 * t['rate']))} %  ·  {t['streak']} juste(s) d'affilée" if n else "pas encore appris")
+                good = n and t["rate"] >= 0.95 and t["streak"] >= 5
+                bar.setStyleSheet("QProgressBar::chunk { background: %s; border-radius: 4px; }" % ("#2f9e6d" if good else "#d97706")); row.addWidget(bar, 1); v.addLayout(row)
+        r = QHBoxLayout()
+        for txt, fn in (("🧠 Apprendre maintenant", lambda: self.start_learn("value")), ("🧹 Voir / oublier", lambda: self.start_learn("learning")), ("🕘 Historique", lambda: self.start_learn("history"))):
+            b = QPushButton(txt); b.setObjectName("secondary"); b.clicked.connect(fn)
+            if not tid and not txt.startswith("🧠"): b.setEnabled(False)
+            r.addWidget(b)
+        r.addStretch(); v.addLayout(r); lay.addWidget(box)
 
     def start_learn(self, act):
         """Apprentissage pendant l'import : on ferme ce formulaire, l'action s'execute, le document est relu avec ce qui vient d'etre appris, puis le formulaire se reaffiche."""
@@ -3096,8 +3123,13 @@ class StyleLearningDialog(QDialog):
         self.zone_cb = QCheckBox("Oublier aussi la zone « Valeur finale » dessinée sur ce style"); lay.addWidget(self.zone_cb)
         r2 = QHBoxLayout(); b3 = QPushButton("🧠 Enseigner une autre valeur finale..."); b3.clicked.connect(self.teach_value)
         b4 = QPushButton("🧹 Oublier ce que le style a appris pour la valeur finale"); b4.setObjectName("secondary"); b4.clicked.connect(self.forget_value); r2.addWidget(b3); r2.addWidget(b4); r2.addStretch(); lay.addLayout(r2)
+        bh = QPushButton("🕘 Historique et restauration..."); bh.setObjectName("secondary"); bh.clicked.connect(self.history); r2.addWidget(bh)
         close = QPushButton("Fermer"); close.setObjectName("secondary"); close.clicked.connect(self.accept); lay.addWidget(close)
         self.refresh()
+
+    def history(self):
+        d_ = ui14.StyleHistoryDialog(self, self.db, self.tid, self.name); d_.exec()
+        if d_.restored: self.refresh()
 
     def refresh(self):
         i = self.db.style_learning(self.tid)
@@ -3302,7 +3334,7 @@ class MainWindow(QMainWindow):
         self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0)
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
-        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
+        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
         self.watch_seen = set(json.loads(str(self.settings.value("watch_seen", "[]")) or "[]"))
         self.watch_timer = QTimer(self); self.watch_timer.setInterval(30000); self.watch_timer.timeout.connect(self.watch_tick); self.watch_timer.start()
         log(f"Fenetre principale prete en {time.time() - self._t_start:.1f} s ({self.db.stats()['total']} document(s))")
@@ -3581,6 +3613,18 @@ class MainWindow(QMainWindow):
         for key, txt in (("pending", "À classer"), ("review", "Scans à vérifier"), ("watch", "À surveiller (conservation)"), ("total", "Document(s) archivé(s)")):
             v = QVBoxLayout(); n = label("0", "kpi"); self.kpis[key] = n; v.addWidget(n); v.addWidget(label(txt, "muted")); hl.addLayout(v, 1)
         g.addWidget(head)
+        v14 = QHBoxLayout()
+        def mini(big_attr, txt_attr, title, btn_txt, fn):
+            c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(title, "h2")); big = label("0", "kpi"); setattr(self, big_attr, big); v_.addWidget(big)
+            t_ = label("", "muted"); t_.setWordWrap(True); setattr(self, txt_attr, t_); v_.addWidget(t_); b_ = QPushButton(btn_txt); b_.clicked.connect(fn); v_.addWidget(b_); v14.addWidget(c_, 1)
+        mini("v14_auto_n", "v14_auto_t", "Classés automatiquement", "Contrôler…", self.open_auto_review)
+        mini("v14_gap_n", "v14_gap_t", "Mois manquants dans mes séries", "Voir les trous…", self.show_gaps)
+        mini("v14_rel_n", "v14_rel_t", "Styles fiables", "Fiabilité des styles…", self.reliability_ui)
+        g.addLayout(v14)
+        cn = card(); vn = QVBoxLayout(cn); hn = QHBoxLayout(); hn.addWidget(label("Fiches de paie : net par mois (12 derniers mois)", "h2")); hn.addStretch()
+        for txt_, fn_ in (("📈 Synthèse mensuelle…", self.show_summary), ("🛡 Contrôler l'intégrité…", self.open_integrity)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); hn.addWidget(b_)
+        vn.addLayout(hn); self.v14_chart = BarChart(); vn.addWidget(self.v14_chart); self.v14_integ = label("", "muted"); vn.addWidget(self.v14_integ); g.addWidget(cn)
         qa = card(); ql = QVBoxLayout(qa); row = QHBoxLayout()
         b = QPushButton("🖨  Scanner"); b.setObjectName("quick"); b.clicked.connect(self.scan_device); row.addWidget(b)
         def menu_btn(txt, entries):
@@ -3639,12 +3683,13 @@ class MainWindow(QMainWindow):
             r.addWidget(b)
         bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
         for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Changer de style...", self.apply_style_selected),
-                          ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending)):
+                          ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending),
+                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review)):
             menu.addAction(lab_, fn_)
         for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
                                                           ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect))),
                                  ("🧠  Corriger un champ", (("La date...", self.correct_date), ("La valeur finale...", lambda: self.correct_field("amount")), ("Le client...", lambda: self.correct_field("client")), ("Le numéro...", lambda: self.correct_field("number")), ("L'émetteur...", lambda: self.correct_field("issuer")))),
-                                 ("📤  Exporter", (("La sélection...", self.export_selection), ("La liste (Excel)...", self.export_list)))):
+                                 ("📤  Exporter", (("La sélection...", self.export_selection), ("La liste (Excel)...", self.export_list), ("Export comptable (CSV)...", self.export_accounting)))):
             sub = menu.addMenu(title_)
             for lab_, fn_ in entries_: sub.addAction(lab_, fn_)
         bm.setMenu(menu); r.addWidget(bm)
@@ -3674,6 +3719,13 @@ class MainWindow(QMainWindow):
         b5 = QPushButton("🧹 Apprentissage du style..."); b5.setObjectName("secondary"); b5.setToolTip("Voir ce que le style a appris (mise en page, emplacement de la valeur finale), le lui faire oublier ou le lui réapprendre"); b5.clicked.connect(self.learning_template)
         self.tpl_list.itemDoubleClicked.connect(lambda *_: self.edit_template())
         r.addWidget(b1); r.addWidget(b3); r.addWidget(b4); r.addWidget(b5); r.addWidget(b2); r.addStretch(); l.addLayout(r)
+        r2 = QHBoxLayout()
+        for txt_, tip_, fn_ in (("🕘 Historique et restauration...", "Revenir à une copie antérieure du style (faite avant chaque modification, oubli ou fusion)", self.style_history_ui),
+                                ("⛙ Fusionner avec un autre style...", "Le style sélectionné est absorbé par un autre : documents, zones, mises en page, apprentissage", self.merge_styles_ui),
+                                ("⬆ Exporter les styles...", "Fichier à copier sur un autre ordinateur", self.export_styles_ui), ("⬇ Importer des styles...", "Ajoute les styles d'un fichier exporté", self.import_styles_ui),
+                                ("📊 Fiabilité des styles...", "Part de lectures justes par style", self.reliability_ui)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setToolTip(tip_); b_.clicked.connect(fn_); r2.addWidget(b_)
+        r2.addStretch(); l.addLayout(r2)
         return w
 
     def page_categories(self):
@@ -4044,6 +4096,8 @@ class MainWindow(QMainWindow):
         self.review_btn.setText(f"🔎  À vérifier  ({s['review']})"); self.review_btn.setVisible(s["review"] > 0 or (on_docs and cur == "à vérifier"))
         self.keep_btn.setText("⚖  Conservation" + (f"  ({s['watch']})" if s["watch"] else ""))
         self.chart.set_data([(r[0], r[1]) for r in s["by_cat"]], self.theme["accent"])
+        try: self.refresh_v14_cards()
+        except Exception: log_exception("Cartes du tableau de bord")
         try: self.refresh_upcoming()
         except Exception: log_exception("Echeances du tableau de bord")
         self.recent.clear()
@@ -4829,6 +4883,21 @@ class MainWindow(QMainWindow):
         v0.addWidget(label(f"Compilation du {fr_date(core.BUILD_DATE)}  ·  Python {sys.version.split()[0]}  ·  PyMuPDF {getattr(core.fitz, 'VersionBind', '?') if core.fitz else 'absent'}\nDonnées : {core.data_root()}", "muted"))
         rv = QHBoxLayout(); bv = QPushButton("Historique des versions"); bv.setObjectName("secondary"); bv.clicked.connect(self.show_changelog); bc = QPushButton("Copier le numéro de version"); bc.setObjectName("secondary")
         bc.clicked.connect(lambda: (QApplication.clipboard().setText(f"{APP_NAME} {APP_VERSION} ({core.BUILD_DATE})"), self.statusBar().showMessage("Numéro de version copié.", 3000))); bf = QPushButton("🧪 Contrôle de fiabilité de la lecture"); bf.setObjectName("secondary"); bf.clicked.connect(self.reliability_check); rv.addWidget(bv); rv.addWidget(bc); rv.addWidget(bf); rv.addStretch(); v0.addLayout(rv); l.addWidget(c0)
+        c14 = card(); v14 = QVBoxLayout(c14); v14.addWidget(label("Classement automatique et contrôles (version 14)", "h2"))
+        v14.addWidget(label("Un document dont le style est reconnu et dont TOUS les champs ont été lus justes plusieurs fois d'affilée est classé sans fenêtre de validation. Il reste dans « Classés automatiquement » (tableau de bord) jusqu'à ce que vous le confirmiez ; une correction ultérieure fait retomber la confiance du champ. Une incohérence (net supérieur au brut, HT + TVA différent du TTC, date future) ou un doublon possible renvoie toujours en validation. Désactivé par défaut.", "muted"))
+        self.auto_cb = QCheckBox("Classer automatiquement les documents sûrs"); self.auto_cb.setChecked(str(self.settings.value("auto_on", "false")).lower() == "true")
+        self.auto_cb.toggled.connect(lambda v: self.settings.setValue("auto_on", "true" if v else "false")); v14.addWidget(self.auto_cb)
+        fa = QHBoxLayout(); fa.addWidget(label("Lectures justes d'affilée exigées :", "muted")); sp1 = QSpinBox(); sp1.setRange(3, 50); sp1.setValue(int(self.settings.value("auto_streak", 5))); sp1.valueChanged.connect(lambda v: self.settings.setValue("auto_streak", v)); fa.addWidget(sp1)
+        fa.addWidget(label("   Contrôle par échantillon : 1 document sur", "muted")); sp2 = QSpinBox(); sp2.setRange(0, 100); sp2.setSpecialValueText("jamais"); sp2.setValue(int(self.settings.value("auto_sample", 10))); sp2.valueChanged.connect(lambda v: self.settings.setValue("auto_sample", v)); fa.addWidget(sp2)
+        fa.addWidget(label("   Plusieurs documents importés :", "muted")); cb_b = QComboBox()
+        for lab_, val_ in (("me demander", "ask"), ("toujours en tableau", "always"), ("toujours un par un", "never")): cb_b.addItem(lab_, val_)
+        cb_b.setCurrentIndex(max(0, cb_b.findData(str(self.settings.value("batch_mode", "ask"))))); cb_b.currentIndexChanged.connect(lambda i: self.settings.setValue("batch_mode", cb_b.itemData(i))); fa.addWidget(cb_b); fa.addStretch(); v14.addLayout(fa)
+        self.integ_cb = QCheckBox("Vérifier la présence des fichiers de l'archive une fois par mois (rapide)"); self.integ_cb.setChecked(str(self.settings.value("integrity_auto", "true")).lower() == "true")
+        self.integ_cb.toggled.connect(lambda v: self.settings.setValue("integrity_auto", "true" if v else "false")); v14.addWidget(self.integ_cb)
+        rb = QHBoxLayout()
+        for txt_, fn_ in (("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); rb.addWidget(b_)
+        rb.addStretch(); v14.addLayout(rb); l.addWidget(c14)
         c5 = card(); v5 = QVBoxLayout(c5); v5.addWidget(label("Rangement des fichiers : par année (paie : par destinataire)", "h2"))
         v5.addWidget(label("Les documents sont rangés dans Bibliothèque / Rangement / Année (« Sans date » si la date est inconnue). Les fiches de paie sont rangées par destinataire : Rangement / Destinataire / Année (« Sans destinataire » si le nom n'est pas lu). Cette commande range d'un seul coup tous les documents déjà classés, supprime les dossiers devenus vides et crée un journal permettant d'annuler.", "muted"))
         r5 = QHBoxLayout(); b5 = QPushButton("📅 Ranger toute la bibliothèque"); b5.clicked.connect(lambda: self.reorganize_library(False)); b5u = QPushButton("↩ Annuler le dernier rangement"); b5u.setObjectName("secondary"); b5u.clicked.connect(self.undo_reorganize_library)
@@ -5440,6 +5509,8 @@ class MainWindow(QMainWindow):
                 if not tid: tid = self.db.conn.execute("SELECT MAX(id) FROM templates").fetchone()[0]; self.new_styles += 1
             elif act == "learning" and tid:
                 StyleLearningDialog(self, self.db, tid).exec()
+            elif act == "history" and tid:
+                ui14.StyleHistoryDialog(self, self.db, tid, (self.db.template_get(tid) or {}).get("name", "")).exec()
             elif act == "value":
                 v = core.amount_from_text(vals.get("amount") or "") or (vals.get("amount") or "").strip()
                 if not v or core._amount_float(v) is None: QMessageBox.warning(self, "Valeur finale", "Saisissez d'abord la valeur finale dans le formulaire."); return a
@@ -5460,7 +5531,7 @@ class MainWindow(QMainWindow):
         if str(vals.get("date") or "") != str(a.get("date") or ""): b.update(date=vals["date"], year=vals.get("year", ""), month=vals.get("month", ""))
         cl = (vals.get("fields") or {}).get("client", "")
         if cl and cl != (a.get("fields") or {}).get("client", ""): b.setdefault("fields", {})["client"] = cl
-        b["learn_note"] = {"zones": "zones du style mises à jour", "value": "valeur finale apprise", "learning": "apprentissage du style revu"}.get(act, "")
+        b["learn_note"] = {"zones": "zones du style mises à jour", "value": "valeur finale apprise", "learning": "apprentissage du style revu", "history": "historique du style consulté"}.get(act, "")
         return b
 
     def restyle_import(self, a, i, total):
@@ -5509,10 +5580,175 @@ class MainWindow(QMainWindow):
                 return core.analyze_pdf(a["path"], self.db.templates(), force_tpl_id=wz.template_id, known_issuers=self.db.known_issuers())
         return a
 
+    # ----- 14.0 : classement automatique, trous, synthese, integrite, styles
+    def refresh_v14_cards(self):
+        if not hasattr(self, "v14_auto_n"): return
+        n = self.db.auto_pending_count(); self.v14_auto_n.setText(str(n))
+        on = str(self.settings.value("auto_on", "false")).lower() == "true"
+        self.v14_auto_t.setText(("À contrôler : documents classés sans fenêtre de validation." if n else "Aucun document en attente de contrôle.") + ("" if on else "  Le classement automatique est désactivé (Outils)."))
+        gaps = self.db.find_gaps(); nm = sum(len(x["missing"]) for x in gaps); self.v14_gap_n.setText(str(nm))
+        self.v14_gap_t.setText(("; ".join(f"{x['issuer']} : {', '.join(x['missing'][:3])}" + ("…" if len(x["missing"]) > 3 else "") for x in gaps[:2])) if gaps else "Aucun mois manquant au milieu d'une série.")
+        rel = self.db.style_reliability(); good = sum(1 for r_ in rel if r_["status"] == "fiable"); watch = sum(1 for r_ in rel if r_["status"] == "à surveiller")
+        self.v14_rel_n.setText(f"{good} / {len(rel)}"); self.v14_rel_t.setText(f"{watch} style(s) à surveiller" if watch else "Aucun style à surveiller.")
+        ms = self.db.summary_months("Fiche de paie")["months"][-12:]
+        self.v14_chart.set_data([(x["period"][2:], round(x["total"])) for x in ms], self.theme["accent"])
+        last = self.db.meta_get("integrity_last"); pb = self.db.meta_get("integrity_problems", "0")
+        self.v14_integ.setText("Intégrité de l'archive : " + (f"dernier contrôle le {fr_date(last[:10])}" + (f" · ⚠ {pb} problème(s)" if str(pb) not in ("", "0") else " · ✔ aucun problème") if last else "jamais contrôlée"))
+
+    def open_auto_review(self):
+        self.release_previews(); ui14.AutoReviewDialog(self, self.db, open_path, self.auto_reopen).exec(); self.refresh()
+
+    def auto_reopen(self, ids):
+        """Rouvre des documents classes automatiquement : ils repassent par la fenetre de validation (sans classement automatique cette fois)."""
+        rows = [self.db.conn.execute("SELECT * FROM documents WHERE id=?", (i,)).fetchone() for i in ids]; rows = [r for r in rows if r]
+        tmpd = DIRS["tmp"] / f"controle_{datetime.datetime.now():%Y%m%d_%H%M%S}"; tmpd.mkdir(parents=True, exist_ok=True); files, kept = [], []
+        for r in rows:
+            src = Path(r["original_path"]) if r["original_path"] and Path(r["original_path"]).exists() else Path(r["stored_path"] or "")
+            if not src.exists(): continue
+            dst = tmpd / safe_name(f"{r['id']}_{r['original_name'] or src.name}", 110); shutil.copy2(src, dst); files.append(str(dst)); kept.append(r["id"])
+        if not files: QMessageBox.warning(self, "Contrôle", "Fichiers introuvables."); return
+        self.db.snapshot("avant réouverture de documents classés automatiquement"); self.release_previews(); self.db.delete_documents(kept, True)
+        self.db.log_action("reprise", None, f"{len(files)} document(s) classé(s) automatiquement rouvert(s) pour correction"); self.skip_auto_once = True; self.refresh(); self.start_scan(files)
+
+    def show_gaps(self):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: gaps = self.db.find_gaps()
+        finally: QApplication.restoreOverrideCursor()
+        ui14.GapsDialog(self, gaps).exec()
+
+    def show_summary(self): ui14.SummaryDialog(self, self.db).exec()
+
+    def reliability_ui(self): ui14.StyleReliabilityDialog(self, self.db).exec()
+
+    def open_integrity(self):
+        ui14.IntegrityDialog(self, self.db, lambda p: open_path(Path(p).parent)).exec(); self.refresh()
+
+    def integrity_startup(self):
+        try:
+            if self.restoring or str(self.settings.value("integrity_auto", "true")).lower() != "true": return
+            last = self.db.meta_get("integrity_last")
+            if last and (datetime.datetime.now() - datetime.datetime.fromisoformat(last)).days < 30: return
+            r = self.db.integrity_scan(quick=True); bad = len(r["missing"]) + len(r["empty"]) + len(r["not_pdf"])
+            if bad: self.statusBar().showMessage(f"⚠ Contrôle mensuel : {bad} fichier(s) de l'archive absent(s) ou illisible(s) : ouvrez Outils › Contrôle d'intégrité.", 15000)
+            self.refresh()
+        except Exception: log_exception("Controle d'integrite au demarrage")
+
+    def export_accounting(self):
+        rows = self.current_rows()
+        if not rows: QMessageBox.information(self, "Export comptable", "Aucun document dans la liste affichée."); return
+        dest, _ = QFileDialog.getSaveFileName(self, "Export comptable", str(Path.home() / f"Archiveo_compta_{datetime.date.today():%Y-%m-%d}.csv"), "CSV Excel (*.csv)")
+        if not dest: return
+        try: n = core.export_accounting_csv(rows, dest)
+        except Exception as e: log_exception("Export comptable"); QMessageBox.warning(self, "Export comptable", f"Export impossible :\n{e}"); return
+        QMessageBox.information(self, "Export comptable", f"{n} ligne(s) exportée(s) (séparateur « ; », virgule décimale, UTF-8) :\n{dest}")
+
+    def export_corpus_ui(self):
+        d = QFileDialog.getExistingDirectory(self, "Dossier où créer le corpus de test")
+        if not d: return
+        out = Path(d) / "Corpus_Archiveo"
+        try: n = self.db.export_corpus(out, 5)
+        except Exception as e: log_exception("Export du corpus"); QMessageBox.warning(self, "Corpus", f"Export impossible :\n{e}"); return
+        QMessageBox.information(self, "Corpus de test", f"{n} document(s) copié(s) avec leurs valeurs validées (attendu.json) :\n{out}\n\nCes PDF contiennent vos données personnelles : masquez-les avant tout partage.\nTest : tester_corpus.bat \"{out}\"")
+
+    def current_style_id(self):
+        it = self.tpl_list.currentItem()
+        if not it: QMessageBox.information(self, "Style", "Sélectionnez un style dans la liste."); return None, ""
+        return it.data(Qt.UserRole), it.text().split("\n")[0]
+
+    def style_history_ui(self):
+        tid, name = self.current_style_id()
+        if tid is None: return
+        self.release_previews(); d = ui14.StyleHistoryDialog(self, self.db, tid, name); d.exec()
+        if d.restored: self.refresh()
+
+    def merge_styles_ui(self):
+        tid, name = self.current_style_id()
+        if tid is None: return
+        others = [(t["name"], t["id"]) for t in self.db.templates() if t["id"] != tid]
+        if not others: QMessageBox.information(self, "Fusion", "Il n'y a pas d'autre style."); return
+        names = [f"{n} (#{i})" for n, i in others]
+        pick, ok = QInputDialog.getItem(self, "Fusionner des styles", f"« {name} » sera ABSORBÉ par le style choisi (qui est conservé) :\nses documents, zones manquantes, mises en page et apprentissage lui sont ajoutés.\nUne copie de chaque style est faite : la fusion est annulable dans l'historique.", names, 0, False)
+        if not ok: return
+        keep = others[names.index(pick)][1]; self.release_previews()
+        try: out = self.db.merge_templates(keep, tid)
+        except Exception as e: log_exception("Fusion de styles"); QMessageBox.warning(self, "Fusion", f"Fusion impossible :\n{e}"); return
+        self.refresh(); QMessageBox.information(self, "Fusion", f"« {name} » a été fusionné : {out.get('documents', 0)} document(s) rattaché(s), {out.get('zones', 0)} zone(s) ajoutée(s).")
+
+    def export_styles_ui(self):
+        ids = [t["id"] for t in self.db.templates()]
+        cur = self.tpl_list.currentItem()
+        if cur and QMessageBox.question(self, "Exporter les styles", "Exporter seulement le style sélectionné ?\n(Non : tous les styles.)") == QMessageBox.Yes: ids = [cur.data(Qt.UserRole)]
+        dest, _ = QFileDialog.getSaveFileName(self, "Exporter les styles", str(Path.home() / f"Archiveo_styles_{datetime.date.today():%Y-%m-%d}.json"), "Styles Archiveo (*.json)")
+        if not dest: return
+        try: n = self.db.export_templates(ids, dest)
+        except Exception as e: log_exception("Export des styles"); QMessageBox.warning(self, "Styles", f"Export impossible :\n{e}"); return
+        QMessageBox.information(self, "Styles", f"{n} style(s) exporté(s) :\n{dest}")
+
+    def import_styles_ui(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Importer des styles", "", "Styles Archiveo (*.json)")
+        if not f: return
+        try: self.db.snapshot("avant import de styles"); ids = self.db.import_templates(f)
+        except Exception as e: log_exception("Import des styles"); QMessageBox.warning(self, "Styles", f"Import impossible :\n{e}"); return
+        self.refresh(); QMessageBox.information(self, "Styles", f"{len(ids)} style(s) importé(s) (nouveaux styles, les vôtres n'ont pas bougé).")
+
+    def commit_document(self, a, vals, dlg=None, auto=False):
+        """Classe un document valide (formulaire, tableau ou classement automatique) : insertion, regles, champs, apprentissage, confiance du style. Retourne 1 si le style a ete renforce."""
+        reinforced = 0
+        post = self.db.rules_values(vals, a); self.db.insert_document(a, vals, "classé")
+        try:
+            did = getattr(self.db, "last_id", None)
+            if did:
+                if vals.get("rule_id") and vals.get("rule_id") != a.get("rule_id"): self.db.mark_rule_manual(did)
+                self.db.rules_post(did, post); self.db.log_action("import", did, f"Importé{' automatiquement' if auto else ''} : {a['original_name']}")
+                for fk, fv in (vals.get("fields") or {}).items():
+                    if fk != "client" and str(fv).strip():
+                        fid = self.db.field_add(fk, "texte")
+                        if fid: self.db.field_set(did, fid, str(fv).strip())
+                self.db.auto_events(did)
+                if a.get("template_id"): self.db.learn_template_issuer(a["template_id"], vals.get("issuer"))
+                self.db.record_date_feedback(did, a.get("template_id"), vals.get("issuer"), a.get("date_text") or a.get("text", ""), a.get("date", ""), vals.get("date", ""), "import")
+                ftext = a.get("date_text") or a.get("text", "")
+                self.db.record_field_feedback("amount", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("amount", ""), vals.get("amount", ""), "import")
+                self.db.record_field_feedback("client", did, a.get("template_id"), vals.get("issuer"), ftext, (a.get("fields") or {}).get("client", ""), (vals.get("fields") or {}).get("client", ""), "import")
+                try:
+                    wp_ = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
+                    self.db.learn_field_position("amount", a, vals.get("amount"), wp_, a.get("template_id"), vals.get("issuer"), vals.get("doc_type"))
+                except Exception: log_exception("Apprentissage de l'emplacement de la valeur finale")
+                self.db.record_field_feedback("number", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("number", ""), vals.get("number", ""), "import")
+                self.db.record_field_feedback("issuer", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("issuer", ""), vals.get("issuer", ""), "import")
+                self.db.record_trust(a, vals)                                                  # serie de lectures justes du style, champ par champ
+                self.db.detect_reminders(did)
+                if auto: self.db.auto_mark(did, "classé automatiquement")
+                picked_ = getattr(dlg, "picked_zones", {}) or {}
+                for zf, pz in picked_.items():                  # ce que vous avez designe a la main fait foi : memorise tout de suite, sans question
+                    if zf in getattr(dlg, "picked_done", set()): continue          # deja appris pendant l'import
+                    if zf == "montant":
+                        wp2 = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
+                        self.db.adopt_picked_amount(a.get("template_id"), a, vals.get("amount"), wp2, pz[0], pz[1], vals.get("issuer"), vals.get("doc_type"), ftext, a.get("amount", ""))
+                        self.statusBar().showMessage("Valeur finale : votre sélection remplace tout ce que le style avait appris.", 6000)
+                    elif a.get("template_id"):
+                        self.db.set_zone(a["template_id"], zf, pz[0], pz[1], zf.capitalize())
+                        self.statusBar().showMessage(f"Zone « {zf} » du style mise à jour d'après votre sélection.", 6000)
+                if dlg is not None and not picked_ and not auto: self.offer_zone_fix(a, vals, did)
+        except Exception: log_exception("Regles d'import")
+        if a.get("template_id") and a.get("page_sig") and (a.get("confirmed") or a.get("template_score", 1) < 0.98):
+            try:
+                self.db.reinforce_template(a["template_id"], a.get("page_hash", ""), a["page_sig"]); reinforced += 1
+                if a.get("pages_sig"): self.db.reinforce_pages(a["template_id"], a["pages_sig"])
+            except Exception: log_exception("Renforcement du style")
+        return reinforced
+
     def scan_done(self, results):
         self.progress.setVisible(False); self.statusBar().clearMessage()
         valid = [a for a in results if "error" not in a]; err = len(results) - len(valid); ok = later = review = skipped = dup = known = reinforced = 0
         self.new_styles = 0; self.relearn_rest = False; rescan = None; dup_notes = []
+        auto_on = str(self.settings.value("auto_on", "false")).lower() == "true" and not getattr(self, "skip_auto_once", False); self.skip_auto_once = False
+        auto_n = 0; batch = []; self.batch_mode = False; bmode = str(self.settings.value("batch_mode", "ask"))
+        if len(valid) >= 3 and bmode != "never":
+            if bmode == "always": self.batch_mode = True
+            else:
+                box = QMessageBox(self); box.setWindowTitle("Valider ces documents"); box.setText(f"{len(valid)} documents à classer.\n\nLes valider dans un tableau (rapide : les documents sûrs sont déjà cochés) ou un par un ?")
+                b_t = box.addButton("En tableau", QMessageBox.AcceptRole); box.addButton("Un par un", QMessageBox.RejectRole); box.exec(); self.batch_mode = box.clickedButton() is b_t
         for i, a in enumerate(valid, 1):
             if self.db.exists(a["sha256"]): dup += 1; continue
             try: ex = self.db.find_existing(a)
@@ -5533,10 +5769,24 @@ class MainWindow(QMainWindow):
             try:
                 if a.get("ocr") and core.np is not None: a["scan_quality"] = scanner.pdf_scan_quality(a.get("original_path") or a["path"])
             except Exception: log_exception("Qualite du scan")
+            try: a["coherence"] = core.coherence_issues(a.get("text", ""), a.get("doc_type"), a.get("amount"), a.get("date"))
+            except Exception: log_exception("Coherence"); a["coherence"] = []
+            if auto_on:                                                                   # style sûr sur tous les champs : classé sans fenêtre (un document sur N est quand même contrôlé)
+                try: dec = self.db.auto_decision(a, min_streak=int(self.settings.value("auto_streak", 5)), sample_every=int(self.settings.value("auto_sample", 10)))
+                except Exception: log_exception("Classement automatique"); dec = {"auto": False}
+                if dec.get("auto"):
+                    try: reinforced += self.commit_document(a, self.pending_values(a), None, auto=True); ok += 1; auto_n += 1; continue
+                    except Exception: log_exception("Classement automatique")
+            if self.batch_mode:
+                try: ex2 = self.db.find_existing(a); a["near_dup"] = ex2 if ex2 and ex2["level"] != "identique" else None
+                except Exception: a["near_dup"] = None
+                batch.append(a); continue
             while True:
                 try:
                     ex2 = self.db.find_existing(a); a["near_dup"] = ex2 if ex2 and ex2["level"] != "identique" else None
                 except Exception: log_exception("Recherche de doublon"); a["near_dup"] = None
+                try: a["coherence"] = core.coherence_issues(a.get("text", ""), a.get("doc_type"), a.get("amount"), a.get("date"))
+                except Exception: a["coherence"] = []
                 dlg = ValidateDialog(self, self.db, a, i, len(valid)); res = dlg.exec()
                 if getattr(dlg, "learned_now", False): self.relearn_rest = True
                 if res == ValidateDialog.RESCAN: rescan = dlg.rescan_settings; break
@@ -5553,54 +5803,30 @@ class MainWindow(QMainWindow):
                     except Exception:
                         log_exception("Analyse apres retouche")
             if res == QDialog.Accepted:
-                vals = dlg.values(); post = self.db.rules_values(vals, a); self.db.insert_document(a, vals, "classé"); ok += 1
-                try:
-                    did = getattr(self.db, "last_id", None)
-                    if did:
-                        if vals.get("rule_id") and vals.get("rule_id") != a.get("rule_id"): self.db.mark_rule_manual(did)
-                        self.db.rules_post(did, post); self.db.log_action("import", did, f"Importé : {a['original_name']}")
-                        for fk, fv in (vals.get("fields") or {}).items():
-                            if fk != "client" and str(fv).strip():
-                                fid = self.db.field_add(fk, "texte")
-                                if fid: self.db.field_set(did, fid, str(fv).strip())
-                        self.db.auto_events(did)
-                        if a.get("template_id"): self.db.learn_template_issuer(a["template_id"], vals.get("issuer"))
-                        self.db.record_date_feedback(did, a.get("template_id"), vals.get("issuer"), a.get("date_text") or a.get("text", ""), a.get("date", ""), vals.get("date", ""), "import")
-                        ftext = a.get("date_text") or a.get("text", "")
-                        self.db.record_field_feedback("amount", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("amount", ""), vals.get("amount", ""), "import")
-                        self.db.record_field_feedback("client", did, a.get("template_id"), vals.get("issuer"), ftext, (a.get("fields") or {}).get("client", ""), (vals.get("fields") or {}).get("client", ""), "import")
-                        try:
-                            wp_ = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
-                            self.db.learn_field_position("amount", a, vals.get("amount"), wp_, a.get("template_id"), vals.get("issuer"), vals.get("doc_type"))
-                        except Exception: log_exception("Apprentissage de l'emplacement de la valeur finale")
-                        self.db.record_field_feedback("number", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("number", ""), vals.get("number", ""), "import")
-                        self.db.record_field_feedback("issuer", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("issuer", ""), vals.get("issuer", ""), "import")
-                        self.db.detect_reminders(did)
-                        picked_ = getattr(dlg, "picked_zones", {}) or {}
-                        for zf, pz in picked_.items():                  # ce que vous avez designe a la main fait foi : memorise tout de suite, sans question
-                            if zf in getattr(dlg, "picked_done", set()): continue          # deja appris pendant l'import
-                            if zf == "montant":
-                                wp2 = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
-                                self.db.adopt_picked_amount(a.get("template_id"), a, vals.get("amount"), wp2, pz[0], pz[1], vals.get("issuer"), vals.get("doc_type"), ftext, a.get("amount", ""))
-                                self.statusBar().showMessage("Valeur finale : votre sélection remplace tout ce que le style avait appris.", 6000)
-                            elif a.get("template_id"):
-                                self.db.set_zone(a["template_id"], zf, pz[0], pz[1], zf.capitalize())
-                                self.statusBar().showMessage(f"Zone « {zf} » du style mise à jour d'après votre sélection.", 6000)
-                        if not picked_: self.offer_zone_fix(a, vals, did)
-                except Exception: log_exception("Regles d'import")
-                if a.get("template_id") and a.get("page_sig") and (a.get("confirmed") or a.get("template_score", 1) < 0.98):
-                    try:
-                        self.db.reinforce_template(a["template_id"], a.get("page_hash", ""), a["page_sig"]); reinforced += 1
-                        if a.get("pages_sig"): self.db.reinforce_pages(a["template_id"], a["pages_sig"])
-                    except Exception: log_exception("Renforcement du style")
+                reinforced += self.commit_document(a, dlg.values(), dlg); ok += 1
             elif res == ValidateDialog.RESCAN:
                 skipped += 1; break
             elif res == ValidateDialog.LATER:
                 if a.get("low_conf"): self.db.insert_document(a, dlg.values(), "à vérifier"); review += 1
                 else: self.db.insert_document(a, dlg.values(), "en attente"); later += 1
             else: skipped += 1
-        log(f"Import termine : classes={ok} attente={later} a_verifier={review} ignores={skipped} doublons={dup} erreurs={err} styles_connus={known} nouveaux_styles={self.new_styles} styles_renforces={reinforced}")
-        QMessageBox.information(self, "Import terminé", f"Classés : {ok}\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else "") + (("\n\nDoublons ignorés (déjà archivés) :\n" + "\n".join(dup_notes[:6]) + ("\n..." if len(dup_notes) > 6 else "")) if dup_notes else ""))
+        if batch:
+            def details(a_, vals_):
+                a2 = dict(a_, doc_type=vals_["doc_type"], issuer=vals_["issuer"], number=vals_["number"], amount=vals_["amount"], date=vals_["date"], year=vals_.get("year", ""), month=vals_.get("month", ""), category=vals_["category"], fields=vals_.get("fields") or {})
+                d_ = ValidateDialog(self, self.db, a2, 1, 1)
+                return d_.values() if d_.exec() == QDialog.Accepted else None
+            bd = ui14.BatchValidateDialog(self, self.db, batch, self.pending_values, PdfPreview, details)
+            if bd.exec() == QDialog.Accepted:
+                chosen = {id(r["a"]): r for r in bd.result_rows}
+                for a_ in batch:
+                    r_ = chosen.get(id(a_))
+                    try:
+                        if r_: reinforced += self.commit_document(a_, r_["vals"], None); ok += 1
+                        else: self.db.insert_document(a_, self.pending_values(a_), "en attente"); later += 1
+                    except Exception: log_exception("Validation en tableau"); skipped += 1
+            else: skipped += len(batch)
+        log(f"Import termine : classes={ok} auto={auto_n} attente={later} a_verifier={review} ignores={skipped} doublons={dup} erreurs={err} styles_connus={known} nouveaux_styles={self.new_styles} styles_renforces={reinforced}")
+        QMessageBox.information(self, "Import terminé", f"Classés : {ok}" + (f" (dont {auto_n} automatiquement : à contrôler depuis le tableau de bord)" if auto_n else "") + f"\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else "") + (("\n\nDoublons ignorés (déjà archivés) :\n" + "\n".join(dup_notes[:6]) + ("\n..." if len(dup_notes) > 6 else "")) if dup_notes else ""))
         core.READ_CACHE.clear()
         self.refresh()
         if rescan: self.scan_device(preset=rescan)

@@ -1,0 +1,791 @@
+# -*- coding: utf-8 -*-
+"""Archiveo 14 - modules ajoutes (hors de core.py pour garder les fichiers existants lisibles) :
+- confiance par champ et classement automatique des documents surs, controles de coherence, file « a controler » ;
+- trous dans les series (fiches de paie, factures mensuelles) ;
+- historique, restauration, fusion, export / import des styles, fiabilite des styles ;
+- syntheses mensuelles, export comptable ;
+- controle d'integrite de l'archive, export d'un corpus de test.
+Ce module s'ajoute a core.Database (import en fin de core.py)."""
+import base64, csv, hashlib, json, re, shutil
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import core
+from core import _ext, log, log_exception, fold, clean, _amount_float, _same_amount, is_payslip
+
+TRUST_FIELDS = ("date", "issuer", "number", "amount", "client")
+FIELD_FR = {"date": "la date", "issuer": "l'émetteur", "number": "le numéro", "amount": "la valeur finale", "client": "le client"}
+
+
+def _schema(self):
+    if getattr(self, "_g14_ok", False):
+        return
+    c = self.conn
+    c.execute("CREATE TABLE IF NOT EXISTS field_trust (template_id INTEGER, field TEXT, ok INTEGER DEFAULT 0, ko INTEGER DEFAULT 0, streak INTEGER DEFAULT 0, last TEXT, PRIMARY KEY(template_id, field))")
+    c.execute("CREATE TABLE IF NOT EXISTS auto_review (doc_id INTEGER PRIMARY KEY, ts TEXT, reviewed INTEGER DEFAULT 0, sample INTEGER DEFAULT 0, note TEXT DEFAULT '')")
+    c.execute("CREATE TABLE IF NOT EXISTS template_history (id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER, ts TEXT, reason TEXT, state_hash TEXT, state_json TEXT)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_thist ON template_history(template_id, id)")
+    try:
+        c.execute("ALTER TABLE documents ADD COLUMN stored_sha TEXT")
+    except Exception:
+        pass
+    c.commit()
+    self._g14_ok = True
+
+
+core.Database._g14_schema = _schema
+
+_orig_init = core.Database.__init__
+
+
+def _init_with_schema(self, *a, **k):
+    _orig_init(self, *a, **k)
+    try:
+        self._g14_schema()
+    except Exception:
+        log_exception("Schema Archiveo 14")
+
+
+core.Database.__init__ = _init_with_schema
+
+
+def _meta_get(self, key, default=""):
+    self._g14_schema()
+    r = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return r[0] if r else default
+
+
+def _meta_set(self, key, value):
+    self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", (key, str(value)))
+    self.conn.commit()
+
+
+core.Database.meta_get, core.Database.meta_set = _meta_get, _meta_set
+
+
+# ================================================================== 1. CONFIANCE PAR CHAMP ET CLASSEMENT AUTOMATIQUE
+def _same(field, a, b):
+    if field == "date":
+        return str(a)[:10] == str(b)[:10]
+    if field == "amount":
+        return _same_amount(a, b)
+    return fold(a) == fold(b)
+
+
+@_ext
+def record_trust(self, a, vals):
+    """Apres validation : compare ce que l'analyse proposait a ce que vous avez valide, champ par champ, pour le style reconnu (serie de lectures justes)."""
+    self._g14_schema()
+    tid = (a or {}).get("template_id")
+    if not tid:
+        return
+    prop = {"date": a.get("date"), "issuer": a.get("issuer"), "number": a.get("number"), "amount": a.get("amount"), "client": (a.get("fields") or {}).get("client", "")}
+    fin = {"date": vals.get("date"), "issuer": vals.get("issuer"), "number": vals.get("number"), "amount": vals.get("amount"), "client": (vals.get("fields") or {}).get("client", "")}
+    now = datetime.now().isoformat(timespec="seconds")
+    for f in TRUST_FIELDS:
+        p, v = str(prop[f] or "").strip(), str(fin[f] or "").strip()
+        if not p and not v:
+            continue
+        ok = bool(p) and _same(f, p, v)
+        self.conn.execute("INSERT OR IGNORE INTO field_trust(template_id, field) VALUES (?,?)", (tid, f))
+        if ok:
+            self.conn.execute("UPDATE field_trust SET ok=ok+1, streak=streak+1, last=? WHERE template_id=? AND field=?", (now, tid, f))
+        else:
+            self.conn.execute("UPDATE field_trust SET ko=ko+1, streak=0, last=? WHERE template_id=? AND field=?", (now, tid, f))
+    self.conn.commit()
+
+
+@_ext
+def trust_of(self, tid, field):
+    self._g14_schema()
+    r = self.conn.execute("SELECT ok, ko, streak FROM field_trust WHERE template_id=? AND field=?", (tid, field)).fetchone()
+    ok, ko, st = (r["ok"], r["ko"], r["streak"]) if r else (0, 0, 0)
+    return {"ok": ok, "ko": ko, "streak": st, "rate": (ok / float(ok + ko)) if ok + ko else 0.0}
+
+
+def _line_amount(line):
+    v = core.amount_from_text(line)
+    return _amount_float(v) if v else None
+
+
+def coherence_issues(text, doc_type, amount, date_iso="", today=None):
+    """Controles de coherence : [messages]. Net superieur au brut (fiche de paie), HT + TVA different du TTC (facture), valeur nulle ou demesuree, date dans le futur ou trop ancienne."""
+    today = today or date.today()
+    out = []
+    lines = [(fold(l), l) for l in (text or "").splitlines() if l.strip()]
+    net = _amount_float(amount) if amount else None
+    if is_payslip(doc_type) and net:
+        brut = None
+        for f, raw in lines:
+            if re.search(r"\b(?:salaire\s+brut|total\s+brut|brut\s+total|brut)\b", f) and "net" not in f.split("brut")[0][-6:]:
+                v = _line_amount(raw)
+                if v and v > 0:
+                    brut = v if brut is None else max(brut, v)
+        if brut and net > brut * 1.0001:
+            out.append(f"le net ({net:,.2f}) dépasse le brut ({brut:,.2f})".replace(",", " "))
+    if fold(doc_type or "") in ("facture", "avoir", "devis"):
+        ht = tva = ttc = None
+        for f, raw in lines:
+            v = _line_amount(raw)
+            if v is None:
+                continue
+            if re.search(r"\b(?:total|montant|sous.?total)\s+h\.?t\.?\b|\btotal\s+hors\s+taxe", f):
+                ht = v
+            elif re.search(r"\b(?:total|montant)\s+(?:de\s+la\s+)?tva\b|\btotal\s+t\.?v\.?a\b", f):
+                tva = v
+            elif re.search(r"\b(?:total|montant)\s+t\.?t\.?c\.?\b|\bnet\s+a\s+payer\b", f):
+                ttc = v
+        if ht is not None and tva is not None and ttc is not None and abs(ht + tva - ttc) > 0.05:
+            out.append(f"HT ({ht:,.2f}) + TVA ({tva:,.2f}) ≠ TTC ({ttc:,.2f})".replace(",", " "))
+    if net is not None and (net <= 0 or net > 10_000_000):
+        out.append("valeur finale nulle ou démesurée")
+    if date_iso and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date_iso)[:10]):
+        try:
+            d = date.fromisoformat(str(date_iso)[:10])
+            if d > today + timedelta(days=31):
+                out.append(f"date dans le futur ({d:%d/%m/%Y})")
+            elif d.year < 1950:
+                out.append(f"date trop ancienne ({d:%d/%m/%Y})")
+        except ValueError:
+            out.append("date illisible")
+    return out
+
+
+core.coherence_issues = coherence_issues
+
+
+@_ext
+def auto_decision(self, a, min_streak=5, min_rate=0.95, min_score=0.9, sample_every=10, today=None, count=True):
+    """Ce document peut-il etre classe sans validation ? {'auto': bool, 'reasons': [...], 'issues': [...]}. Exige un style reconnu, des champs tous sürs (série de lectures justes),
+    aucune incoherence, aucun doublon possible ; un document sur `sample_every` est quand meme soumis a validation (controle par echantillon)."""
+    self._g14_schema()
+    issues = []
+    no = lambda r: {"auto": False, "reasons": [r], "issues": issues}
+    tid = a.get("template_id")
+    if not tid or a.get("status") != "known":
+        return no("style non reconnu")
+    if (a.get("template_score") or 0) < min_score:
+        return no("reconnaissance du style insuffisante")
+    if a.get("low_conf"):
+        return no("scan de mauvaise qualité")
+    dtype = a.get("doc_type") or ""
+    client = (a.get("fields") or {}).get("client", "")
+    need = [("date", a.get("date")), ("issuer", a.get("issuer"))]
+    if dtype in core.AMOUNT_TYPES:
+        need.append(("amount", a.get("amount")))
+    if is_payslip(dtype):
+        need.append(("client", client))
+    for f, val in need:
+        if not str(val or "").strip():
+            return no(f"{FIELD_FR[f]} introuvable")
+        t = self.trust_of(tid, f)
+        if t["streak"] < min_streak or t["ok"] < min_streak or t["rate"] < min_rate:
+            return no(f"lecture de {FIELD_FR[f]} pas encore assez fiable ({t['streak']} justes d'affilée)")
+    issues.extend(coherence_issues(a.get("text", ""), dtype, a.get("amount"), a.get("date"), today))
+    if issues:
+        return no("incohérence : " + " ; ".join(issues))
+    try:
+        ex = self.find_existing(a)
+    except Exception:
+        ex = None
+    if ex:
+        return no("doublon possible d'un document déjà archivé")
+    if sample_every and count:
+        n = int(self.meta_get("auto_counter", "0") or 0) + 1
+        self.meta_set("auto_counter", n)
+        if n % int(sample_every) == 0:
+            return no("contrôle par échantillon")
+    return {"auto": True, "reasons": ["tous les champs sont sûrs"], "issues": []}
+
+
+@_ext
+def auto_mark(self, doc_id, note=""):
+    self._g14_schema()
+    self.conn.execute("INSERT OR REPLACE INTO auto_review(doc_id, ts, reviewed, sample, note) VALUES (?,?,0,0,?)", (doc_id, datetime.now().isoformat(timespec="seconds"), note))
+    self.conn.commit()
+
+
+@_ext
+def auto_pending(self, limit=1000):
+    self._g14_schema()
+    return self.conn.execute("SELECT d.id, d.title, d.issuer, d.doc_type, d.doc_date, d.amount, d.template_id, d.stored_path, a.ts FROM auto_review a JOIN documents d ON d.id=a.doc_id "
+                             "WHERE a.reviewed=0 ORDER BY a.ts DESC LIMIT ?", (limit,)).fetchall()
+
+
+@_ext
+def auto_pending_count(self):
+    self._g14_schema()
+    return self.conn.execute("SELECT COUNT(*) FROM auto_review a JOIN documents d ON d.id=a.doc_id WHERE a.reviewed=0").fetchone()[0]
+
+
+@_ext
+def auto_review_accept(self, ids):
+    """Vous avez controle ces documents classes automatiquement : ils sont confirmes (et renforcent la confiance du style)."""
+    self._g14_schema()
+    now = datetime.now().isoformat(timespec="seconds"); n = 0
+    for i in ids:
+        r = self.conn.execute("SELECT template_id, doc_date, issuer, number, amount, fields_json FROM documents WHERE id=?", (i,)).fetchone()
+        if not r:
+            continue
+        n += self.conn.execute("UPDATE auto_review SET reviewed=1, note='confirmé' WHERE doc_id=? AND reviewed=0", (i,)).rowcount
+        if r["template_id"]:
+            try:
+                cl = (json.loads(r["fields_json"] or "{}").get("client") or "")
+            except ValueError:
+                cl = ""
+            for f, v in (("date", r["doc_date"]), ("issuer", r["issuer"]), ("number", r["number"]), ("amount", r["amount"]), ("client", cl)):
+                if str(v or "").strip():
+                    self.conn.execute("INSERT OR IGNORE INTO field_trust(template_id, field) VALUES (?,?)", (r["template_id"], f))
+                    self.conn.execute("UPDATE field_trust SET ok=ok+1, streak=streak+1, last=? WHERE template_id=? AND field=?", (now, r["template_id"], f))
+    self.conn.commit()
+    return n
+
+
+@_ext
+def note_correction(self, doc_id, field):
+    """Un champ d'un document classe a ete corrige apres coup : la confiance du style pour ce champ retombe (serie remise a zero) et le controle est clos."""
+    self._g14_schema()
+    r = self.conn.execute("SELECT template_id FROM documents WHERE id=?", (doc_id,)).fetchone()
+    f = {"amount": "amount", "date": "date", "issuer": "issuer", "number": "number", "client": "client"}.get(field)
+    if r and r["template_id"] and f:
+        self.conn.execute("INSERT OR IGNORE INTO field_trust(template_id, field) VALUES (?,?)", (r["template_id"], f))
+        self.conn.execute("UPDATE field_trust SET ko=ko+1, streak=0, last=? WHERE template_id=? AND field=?", (datetime.now().isoformat(timespec="seconds"), r["template_id"], f))
+    self.conn.execute("UPDATE auto_review SET reviewed=1, note=? WHERE doc_id=? AND reviewed=0", (f"corrigé ({field})", doc_id))
+    self.conn.commit()
+
+
+def _wrap_correction(name, getter):
+    orig = getattr(core.Database, name)
+
+    def w(self, doc_id, *args, **kw):
+        before = None
+        try:
+            before = getter(self, doc_id, args)
+        except Exception:
+            pass
+        res = orig(self, doc_id, *args, **kw)
+        try:
+            field, old, new = before if before else (None, None, None)
+            if field:
+                after = getter(self, doc_id, args, after=True)
+                if after and str(after[1] or "") != str(old or ""):
+                    self.note_correction(doc_id, field)
+        except Exception:
+            log_exception("Confiance apres correction")
+        return res
+    w.__name__ = name
+    setattr(core.Database, name, w)
+
+
+def _cur_field(self, doc_id, args, after=False):
+    field = args[0] if len(args) > 1 else None
+    if field is None:
+        return None
+    col = {"amount": "amount", "number": "number", "issuer": "issuer"}.get(field)
+    if col:
+        r = self.conn.execute(f"SELECT {col} FROM documents WHERE id=?", (doc_id,)).fetchone()
+        return (field, r[0] if r else "", None)
+    if field == "client":
+        r = self.conn.execute("SELECT fields_json FROM documents WHERE id=?", (doc_id,)).fetchone()
+        try:
+            return (field, json.loads(r[0] or "{}").get("client", ""), None)
+        except Exception:
+            return (field, "", None)
+    return None
+
+
+def _cur_date(self, doc_id, args, after=False):
+    r = self.conn.execute("SELECT doc_date FROM documents WHERE id=?", (doc_id,)).fetchone()
+    return ("date", r[0] if r else "", None)
+
+
+_wrap_correction("correct_doc_field", _cur_field)
+_wrap_correction("correct_doc_date", _cur_date)
+
+
+# ================================================================== 2. TROUS DANS LES SERIES
+def _midx(y, m):
+    return int(y) * 12 + int(m) - 1
+
+
+def _mlabel(i):
+    return f"{i // 12}-{i % 12 + 1:02d}"
+
+
+@_ext
+def find_gaps(self, min_docs=4, doc_types=None):
+    """Mois manquants AU MILIEU d'une serie reguliere (fiches de paie : toujours ; autres documents : serie mensuelle reguliere). [{'issuer','doc_type','client','n','first','last','missing'}]."""
+    rows = self.conn.execute("SELECT issuer, doc_type, doc_date, year, month, fields_json FROM documents WHERE status='classé' AND COALESCE(issuer,'')<>''").fetchall()
+    groups = {}
+    for r in rows:
+        dt = r["doc_type"] or ""
+        if doc_types and dt not in doc_types:
+            continue
+        iso = str(r["doc_date"] or "")[:7]
+        if re.fullmatch(r"\d{4}-\d{2}", iso):
+            y, mo = iso.split("-")
+        elif re.fullmatch(r"\d{4}", str(r["year"] or "")) and re.fullmatch(r"\d{1,2}", str(r["month"] or "")):
+            y, mo = r["year"], r["month"]
+        else:
+            continue
+        if not 1 <= int(mo) <= 12:
+            continue
+        cl = ""
+        if is_payslip(dt):
+            try:
+                cl = fold(json.loads(r["fields_json"] or "{}").get("client") or "")
+            except ValueError:
+                cl = ""
+        groups.setdefault((fold(r["issuer"]), dt, cl), {"issuer": r["issuer"], "months": set()})["months"].add(_midx(y, mo))
+    out = []
+    for (fi, dt, cl), g in groups.items():
+        ms = sorted(g["months"])
+        if len(ms) < min_docs:
+            continue
+        span = ms[-1] - ms[0] + 1
+        miss = [i for i in range(ms[0], ms[-1] + 1) if i not in g["months"]]
+        if not miss or span > 600:
+            continue
+        if not is_payslip(dt):
+            steps = [b - a for a, b in zip(ms, ms[1:])]
+            if sum(1 for s in steps if s == 1) / float(len(steps)) < 0.7:
+                continue
+        elif len(miss) > 0.6 * span:
+            continue
+        out.append({"issuer": g["issuer"], "doc_type": dt, "client": cl, "n": len(ms), "first": _mlabel(ms[0]), "last": _mlabel(ms[-1]), "missing": [_mlabel(i) for i in miss]})
+    return sorted(out, key=lambda x: (-len(x["missing"]), x["issuer"]))
+
+
+# ================================================================== 3. STYLES : HISTORIQUE, RESTAURATION, FUSION, ECHANGE, FIABILITE
+_VOLATILE = {"updated", "last", "id"}
+
+
+def _tpl_state(conn, tid):
+    t = conn.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone()
+    if not t:
+        return None
+    zones = []
+    for z in conn.execute("SELECT * FROM zones WHERE template_id=?", (tid,)):
+        d = dict(z)
+        d["logo_png"] = base64.b64encode(d["logo_png"]).decode("ascii") if d.get("logo_png") else None
+        d.pop("id", None)
+        zones.append(d)
+    scopes = core._style_scopes(conn, tid)
+    q = ",".join("?" * len(scopes))
+    votes = [dict(r) for r in conn.execute(f"SELECT * FROM zone_votes WHERE scope IN ({q})", scopes)]
+    stats = [dict(r) for r in conn.execute(f"SELECT * FROM zone_stats WHERE scope IN ({q})", scopes)]
+    keys = [str(tid)] + sorted({fold(r["issuer"]) for r in conn.execute("SELECT DISTINCT issuer FROM documents WHERE template_id=?", (tid,)) if r["issuer"]})
+    qk = ",".join("?" * len(keys))
+    hints = [dict(r) for r in conn.execute(f"SELECT * FROM field_hints WHERE field='amount' AND key IN ({qk})", keys)]
+    anti = [dict(r) for r in conn.execute(f"SELECT * FROM field_antihints WHERE field='amount' AND key IN ({qk})", keys)]
+    return {"template": dict(t), "zones": zones, "votes": votes, "stats": stats, "hints": hints, "anti": anti}
+
+
+def _state_hash(st):
+    def clean_(o):
+        if isinstance(o, dict):
+            return {k: clean_(v) for k, v in o.items() if k not in _VOLATILE}
+        if isinstance(o, list):
+            return [clean_(x) for x in o]
+        return o
+    return hashlib.sha1(json.dumps(clean_(st), sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+
+
+@_ext
+def style_snapshot(self, tid, reason=""):
+    """Copie de l'etat complet d'un style (infos, zones et logo, signatures, emplacements et libelles appris). Sans effet si rien n'a change depuis la derniere copie."""
+    self._g14_schema()
+    st = _tpl_state(self.conn, tid)
+    if not st:
+        return None
+    h = _state_hash(st)
+    last = self.conn.execute("SELECT state_hash FROM template_history WHERE template_id=? ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
+    if last and last["state_hash"] == h:
+        return None
+    hid = self.conn.execute("INSERT INTO template_history(template_id, ts, reason, state_hash, state_json) VALUES (?,?,?,?,?)",
+                            (tid, datetime.now().isoformat(timespec="seconds"), reason, h, json.dumps(st, ensure_ascii=False, default=str))).lastrowid
+    self.conn.execute("DELETE FROM template_history WHERE template_id=? AND id NOT IN (SELECT id FROM template_history WHERE template_id=? ORDER BY id DESC LIMIT 40)", (tid, tid))
+    self.conn.commit()
+    return hid
+
+
+@_ext
+def style_history(self, tid):
+    self._g14_schema()
+    return [dict(r) for r in self.conn.execute("SELECT id, ts, reason FROM template_history WHERE template_id=? ORDER BY id DESC", (tid,))]
+
+
+def _apply_state(self, st, tid):
+    conn = self.conn
+    t = st["template"]
+    cols = [k for k in t if k != "id"]
+    if conn.execute("SELECT 1 FROM templates WHERE id=?", (tid,)).fetchone():
+        conn.execute("UPDATE templates SET " + ", ".join(f"{k}=?" for k in cols) + " WHERE id=?", [t[k] for k in cols] + [tid])
+    else:
+        conn.execute("INSERT INTO templates(id, " + ", ".join(cols) + ") VALUES (?," + ",".join("?" * len(cols)) + ")", [tid] + [t[k] for k in cols])
+    conn.execute("DELETE FROM zones WHERE template_id=?", (tid,))
+    for z in st["zones"]:
+        conn.execute("INSERT INTO zones(template_id,field,label,x0,y0,x1,y1,logo_hash,logo_png,page) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (tid, z["field"], z["label"], z["x0"], z["y0"], z["x1"], z["y1"], z.get("logo_hash"), base64.b64decode(z["logo_png"]) if z.get("logo_png") else None, int(z.get("page") or 0)))
+    scopes = core._style_scopes(conn, tid) if conn.execute("SELECT 1 FROM templates WHERE id=?", (tid,)).fetchone() else [f"t{tid}"]
+    for sc in set(scopes) | {v["scope"] for v in st["votes"]}:
+        conn.execute("DELETE FROM zone_votes WHERE scope=? AND field='amount'", (sc,)); conn.execute("DELETE FROM zone_stats WHERE scope=? AND field='amount'", (sc,))
+    for v in st["votes"]:
+        conn.execute("INSERT INTO zone_votes(scope,field,page,x0,y0,x1,y1,label,col,votes,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     (v["scope"], v["field"], v["page"], v["x0"], v["y0"], v["x1"], v["y1"], v["label"], v.get("col") or 0, v["votes"], v.get("updated")))
+    for s in st["stats"]:
+        conn.execute("INSERT OR REPLACE INTO zone_stats(scope,field,ok,ko,streak,last) VALUES (?,?,?,?,?,?)", (s["scope"], s["field"], s["ok"], s["ko"], s["streak"], s.get("last")))
+    keys = {str(tid)} | {h["key"] for h in st["hints"] + st["anti"]}
+    for k in keys:
+        conn.execute("DELETE FROM field_hints WHERE field='amount' AND key=?", (k,)); conn.execute("DELETE FROM field_antihints WHERE field='amount' AND key=?", (k,))
+    for h in st["hints"]:
+        conn.execute("INSERT OR REPLACE INTO field_hints(scope,key,field,hint,n) VALUES (?,?,?,?,?)", (h["scope"], h["key"], h["field"], h["hint"], h["n"]))
+    for h in st["anti"]:
+        conn.execute("INSERT OR REPLACE INTO field_antihints(scope,key,field,hint,n) VALUES (?,?,?,?,?)", (h["scope"], h["key"], h["field"], h["hint"], h["n"]))
+    conn.commit()
+
+
+@_ext
+def style_restore(self, hist_id):
+    """Remet un style dans l'etat d'une copie de l'historique (une copie « avant restauration » est faite d'abord : la restauration est elle-meme reversible)."""
+    self._g14_schema()
+    r = self.conn.execute("SELECT template_id, state_json, ts, reason FROM template_history WHERE id=?", (hist_id,)).fetchone()
+    if not r:
+        return False
+    tid, st = r["template_id"], json.loads(r["state_json"])
+    self.style_snapshot(tid, f"Avant restauration de la copie du {r['ts'][:16].replace('T', ' ')}")
+    _apply_state(self, st, tid)
+    self.refresh_learned()
+    core.HINTS, core.ANTI = self.all_hints(), self.all_hints(anti=True)
+    self.log_action("style", None, f"Style #{tid} restauré (copie du {r['ts'][:16]} : {r['reason']})")
+    return True
+
+
+@_ext
+def merge_templates(self, keep, drop):
+    """Fusionne le style `drop` dans le style `keep` : documents, zones manquantes, mises en page, emplacements appris, confiance et libelles. `drop` est ensuite supprime (reversible par l'historique)."""
+    self._g14_schema()
+    if keep == drop or not self.template_get(keep) or not self.template_get(drop):
+        return {}
+    self.style_snapshot(keep, "Avant fusion"); self.style_snapshot(drop, "Avant fusion (style absorbé)")
+    k, d = self.template_get(keep), self.template_get(drop)
+    out = {"documents": self.conn.execute("UPDATE documents SET template_id=? WHERE template_id=?", (keep, drop)).rowcount, "zones": 0}
+    have = {z["field"] for z in k["zones"]}
+    for z in d["zones"]:
+        if z["field"] not in have or z["field"] == "autre":
+            self.conn.execute("INSERT INTO zones(template_id,field,label,x0,y0,x1,y1,logo_hash,logo_png,page) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                              (keep, z["field"], z["label"], z["x0"], z["y0"], z["x1"], z["y1"], z.get("logo_hash"), z.get("logo_png"), int(z.get("page") or 0))); out["zones"] += 1
+    def js(s):
+        try:
+            return json.loads(s or "[]")
+        except ValueError:
+            return []
+    hashes = []
+    for h in js(k.get("page_hashes")) + js(d.get("page_hashes")) + [k.get("page_hash") or "", d.get("page_hash") or ""]:
+        if h and h not in hashes:
+            hashes.append(h)
+    sig = k.get("label_sig") if js(k.get("label_sig")) else d.get("label_sig")
+    self.conn.execute("UPDATE templates SET page_hashes=?, label_sig=?, sig_samples=?, pages_sig=COALESCE(NULLIF(pages_sig,''),?), issuer_name=COALESCE(NULLIF(issuer_name,''),?) WHERE id=?",
+                      (json.dumps(hashes[-5:]), sig or "[]", int(k.get("sig_samples") or 0) + int(d.get("sig_samples") or 0), d.get("pages_sig") or "", d.get("issuer_name") or "", keep))
+    self.conn.execute("UPDATE zone_votes SET scope=? WHERE scope=?", (f"t{keep}", f"t{drop}"))
+    self.conn.execute("DELETE FROM zone_stats WHERE scope=?", (f"t{drop}",))
+    self.conn.execute("UPDATE OR IGNORE field_hints SET key=? WHERE scope='style' AND key=?", (str(keep), str(drop)))
+    self.conn.execute("UPDATE OR IGNORE field_antihints SET key=? WHERE scope='style' AND key=?", (str(keep), str(drop)))
+    for r in self.conn.execute("SELECT field, ok, ko, streak FROM field_trust WHERE template_id=?", (drop,)).fetchall():
+        self.conn.execute("INSERT OR IGNORE INTO field_trust(template_id, field) VALUES (?,?)", (keep, r["field"]))
+        self.conn.execute("UPDATE field_trust SET ok=ok+?, ko=ko+?, streak=MIN(streak, ?) WHERE template_id=? AND field=?", (r["ok"], r["ko"], r["streak"], keep, r["field"]))
+    self.conn.execute("DELETE FROM field_trust WHERE template_id=?", (drop,))
+    self.conn.commit()
+    self.conn.execute("DELETE FROM zones WHERE template_id=?", (drop,)); self.conn.execute("DELETE FROM templates WHERE id=?", (drop,)); self.conn.commit()
+    self.refresh_learned()
+    core.HINTS, core.ANTI = self.all_hints(), self.all_hints(anti=True)
+    self.log_action("style", None, f"Styles fusionnés : #{drop} absorbé par #{keep} ({out})")
+    return out
+
+
+@_ext
+def export_templates(self, ids, dest):
+    """Fichier .json de styles (zones, logos, signatures, emplacements et libelles appris) pour les copier sur un autre ordinateur."""
+    data = {"archiveo_styles": 1, "exported": datetime.now().isoformat(timespec="seconds"), "styles": []}
+    for tid in ids:
+        st = _tpl_state(self.conn, tid)
+        if st:
+            st["votes"] = [v for v in st["votes"] if v["scope"] == f"t{tid}"]
+            st["hints"] = [h for h in st["hints"] if h["scope"] == "style"]; st["anti"] = [h for h in st["anti"] if h["scope"] == "style"]
+            st["stats"] = []
+            data["styles"].append(st)
+    Path(dest).write_text(json.dumps(data, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    return len(data["styles"])
+
+
+@_ext
+def import_templates(self, src):
+    """Importe des styles exportes : chacun devient un NOUVEAU style (nom suffixe si deja pris). Retourne les identifiants crees."""
+    data = json.loads(Path(src).read_text(encoding="utf-8"))
+    if data.get("archiveo_styles") != 1:
+        raise ValueError("Ce fichier n'est pas un export de styles Archiveo.")
+    names = {r[0] for r in self.conn.execute("SELECT name FROM templates")}
+    new_ids = []
+    for st in data["styles"]:
+        t = dict(st["template"]); t.pop("id", None)
+        name = t.get("name") or "Style importé"
+        if name in names:
+            name += " (importé)"
+            while name in names:
+                name += " +"
+        names.add(name); t["name"] = name
+        cols = list(t)
+        tid = self.conn.execute("INSERT INTO templates(" + ", ".join(cols) + ") VALUES (" + ",".join("?" * len(cols)) + ")", [t[k] for k in cols]).lastrowid
+        stx = dict(st); stx["template"] = dict(t, id=tid)
+        stx["votes"] = [dict(v, scope=f"t{tid}") for v in st.get("votes", [])]
+        stx["hints"] = [dict(h, key=str(tid)) for h in st.get("hints", [])]; stx["anti"] = [dict(h, key=str(tid)) for h in st.get("anti", [])]; stx["stats"] = []
+        _apply_state(self, stx, tid)
+        new_ids.append(tid)
+    self.refresh_learned()
+    core.HINTS, core.ANTI = self.all_hints(), self.all_hints(anti=True)
+    return new_ids
+
+
+@_ext
+def style_reliability(self, today=None):
+    """Fiabilite de chaque style : [{'id','name','docs','last','samples','rate','status'}] ; statut : fiable / à surveiller / en apprentissage / inutilisé."""
+    self._g14_schema()
+    today = today or date.today()
+    out = []
+    for t in self.conn.execute("SELECT id, name FROM templates ORDER BY name"):
+        n, last = self.conn.execute("SELECT COUNT(*), MAX(imported_at) FROM documents WHERE template_id=?", (t["id"],)).fetchone()
+        s = self.conn.execute("SELECT COALESCE(SUM(ok),0) ok, COALESCE(SUM(ko),0) ko FROM field_trust WHERE template_id=?", (t["id"],)).fetchone()
+        tot = s["ok"] + s["ko"]
+        rate = s["ok"] / float(tot) if tot else None
+        old = True
+        if last:
+            try:
+                old = (today - date.fromisoformat(str(last)[:10])).days > 180
+            except ValueError:
+                old = False
+        if n == 0 or old:
+            status = "inutilisé"
+        elif tot >= 10 and rate is not None and rate < 0.85:
+            status = "à surveiller"
+        elif tot >= 20 and rate is not None and rate >= 0.95:
+            status = "fiable"
+        else:
+            status = "en apprentissage"
+        out.append({"id": t["id"], "name": t["name"], "docs": n, "last": (last or "")[:10], "samples": tot, "rate": rate, "status": status})
+    return out
+
+
+def _wrap_snapshot(name, reason):
+    orig = getattr(core.Database, name)
+
+    def w(self, *args, **kw):
+        try:
+            tid = args[0] if args else kw.get("tid")
+            if tid:
+                self.style_snapshot(tid, reason)
+        except Exception:
+            log_exception("Historique du style")
+        return orig(self, *args, **kw)
+    w.__name__ = name
+    setattr(core.Database, name, w)
+
+
+for _n, _r in (("update_template", "Modification du style"), ("replace_zones", "Zones remplacées"), ("relearn_layout", "Mise en page réapprise"), ("forget_layout", "Mise en page oubliée"),
+               ("forget_learning", "Apprentissage de la valeur finale oublié"), ("set_zone", "Zone modifiée"), ("update_zone", "Zone déplacée"), ("delete_template", "Suppression du style"),
+               ("adopt_picked_amount", "Valeur finale désignée à la main"), ("teach_final_value", "Valeur finale enseignée")):
+    _wrap_snapshot(_n, _r)
+
+
+# ================================================================== 4. SYNTHESES ET EXPORT COMPTABLE
+@_ext
+def summary_filters(self):
+    q = lambda col: [r[0] for r in self.conn.execute(f"SELECT DISTINCT {col} FROM documents WHERE status='classé' AND COALESCE({col},'')<>'' ORDER BY {col}")]
+    clients = set()
+    for r in self.conn.execute("SELECT fields_json FROM documents WHERE status='classé' AND fields_json LIKE '%client%'"):
+        try:
+            cl = json.loads(r[0] or "{}").get("client")
+        except ValueError:
+            cl = ""
+        if cl:
+            clients.add(cl)
+    years = sorted({str(r[0])[:4] for r in self.conn.execute("SELECT COALESCE(NULLIF(year,''), substr(doc_date,1,4)) FROM documents WHERE status='classé'") if r[0]}, reverse=True)
+    return {"doc_types": q("doc_type"), "issuers": q("issuer"), "clients": sorted(clients), "years": years}
+
+
+@_ext
+def summary_months(self, doc_type=None, issuer=None, client=None, year=None):
+    """Valeurs par mois : [{'period': 'AAAA-MM', 'n', 'total', 'avg', 'min', 'max'}] et totaux par annee dans 'years'."""
+    agg = {}
+    for r in self.conn.execute("SELECT doc_type, issuer, amount, doc_date, year, month, fields_json FROM documents WHERE status='classé'"):
+        if doc_type and r["doc_type"] != doc_type or issuer and r["issuer"] != issuer:
+            continue
+        v = _amount_float(r["amount"])
+        if v is None:
+            continue
+        iso = str(r["doc_date"] or "")[:7]
+        if not re.fullmatch(r"\d{4}-\d{2}", iso):
+            if re.fullmatch(r"\d{4}", str(r["year"] or "")) and re.fullmatch(r"\d{1,2}", str(r["month"] or "")):
+                iso = f"{r['year']}-{int(r['month']):02d}"
+            else:
+                continue
+        if year and iso[:4] != str(year):
+            continue
+        if client:
+            try:
+                cl = json.loads(r["fields_json"] or "{}").get("client") or ""
+            except ValueError:
+                cl = ""
+            if cl != client:
+                continue
+        agg.setdefault(iso, []).append(v)
+    months = [{"period": p, "n": len(vs), "total": round(sum(vs), 2), "avg": round(sum(vs) / len(vs), 2), "min": min(vs), "max": max(vs)} for p, vs in sorted(agg.items())]
+    years = {}
+    for mth in months:
+        y = years.setdefault(mth["period"][:4], {"year": mth["period"][:4], "n": 0, "total": 0.0})
+        y["n"] += mth["n"]; y["total"] = round(y["total"] + mth["total"], 2)
+    return {"months": months, "years": sorted(years.values(), key=lambda y: y["year"])}
+
+
+def export_accounting_csv(rows, dest):
+    """Export comptable : une ligne par document, valeurs a virgule decimale, séparateur « ; », UTF-8 avec BOM (s'ouvre directement dans Excel)."""
+    with open(dest, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["Date", "Type", "Émetteur", "Numéro", "Libellé", "Valeur", "Client", "Rangement", "Fichier"])
+        n = 0
+        for r in rows:
+            try:
+                cl = json.loads(r["fields_json"] or "{}").get("client") or ""
+            except Exception:
+                cl = ""
+            v = _amount_float(r["amount"])
+            w.writerow([r["doc_date"] or "", r["doc_type"] or "", r["issuer"] or "", r["number"] or "", r["title"] or "", f"{v:.2f}".replace(".", ",") if v is not None else "", cl, r["category"] or "", Path(r["stored_path"] or "").name])
+            n += 1
+    return n
+
+
+core.export_accounting_csv = export_accounting_csv
+
+
+# ================================================================== 5. INTEGRITE ET CORPUS DE TEST
+def _sha_file(p, chunk=1 << 20):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+@_ext
+def integrity_scan(self, progress=None, quick=False):
+    """Controle l'archive : fichier absent, vide, qui n'est plus un PDF, ou MODIFIE depuis le dernier controle (empreinte SHA-256 memorisee au premier passage).
+    quick=True : presence et taille seulement. Retourne {'checked','missing','empty','not_pdf','modified','new_hashes'} (listes de documents {'id','title','path'})."""
+    self._g14_schema()
+    rows = self.conn.execute("SELECT id, title, stored_path, stored_sha FROM documents WHERE status='classé' AND COALESCE(stored_path,'')<>''").fetchall()
+    out = {"checked": 0, "missing": [], "empty": [], "not_pdf": [], "modified": [], "new_hashes": 0}
+    for k, r in enumerate(rows):
+        p = Path(r["stored_path"]); item = {"id": r["id"], "title": r["title"], "path": str(p)}
+        out["checked"] += 1
+        try:
+            if not p.exists():
+                out["missing"].append(item); continue
+            if p.stat().st_size == 0:
+                out["empty"].append(item); continue
+            with open(p, "rb") as f:
+                if f.read(5) != b"%PDF-":
+                    out["not_pdf"].append(item); continue
+            if not quick:
+                sha = _sha_file(p)
+                if not r["stored_sha"]:
+                    self.conn.execute("UPDATE documents SET stored_sha=? WHERE id=?", (sha, r["id"])); out["new_hashes"] += 1
+                elif r["stored_sha"] != sha:
+                    out["modified"].append(item)
+        except OSError:
+            out["missing"].append(item)
+        if progress and k % 25 == 0:
+            progress(int(k * 100 / max(1, len(rows))), f"{k + 1}/{len(rows)} fichiers")
+    self.conn.commit()
+    self.meta_set("integrity_last", datetime.now().isoformat(timespec="seconds"))
+    self.meta_set("integrity_problems", len(out["missing"]) + len(out["empty"]) + len(out["not_pdf"]) + len(out["modified"]))
+    log(f"Controle d'integrite : {out['checked']} fichier(s), {len(out['missing'])} absent(s), {len(out['empty'])} vide(s), {len(out['not_pdf'])} non PDF, {len(out['modified'])} modifie(s)")
+    return out
+
+
+@_ext
+def integrity_accept(self, ids):
+    """Les fichiers modifies sont normaux (retouche, remplacement voulu) : l'empreinte memorisee est mise a jour."""
+    n = 0
+    for i in ids:
+        r = self.conn.execute("SELECT stored_path FROM documents WHERE id=?", (i,)).fetchone()
+        if r and r["stored_path"] and Path(r["stored_path"]).exists():
+            self.conn.execute("UPDATE documents SET stored_sha=? WHERE id=?", (_sha_file(r["stored_path"]), i)); n += 1
+    self.conn.commit()
+    return n
+
+
+@_ext
+def export_corpus(self, dest, per_style=5):
+    """Copie dans `dest` quelques documents de chaque style avec les valeurs VALIDEES comme resultat attendu (attendu.json) : jeu de non-regression pour tester_corpus.bat.
+    Les PDF sont copies tels quels : masquez-y les informations personnelles avant de les partager."""
+    dest = Path(dest); dest.mkdir(parents=True, exist_ok=True)
+    expected, n = {}, 0
+    for t in self.conn.execute("SELECT id, name FROM templates"):
+        for r in self.conn.execute("SELECT id, title, issuer, number, amount, doc_date, doc_type, category, rule_id, stored_path, fields_json FROM documents WHERE template_id=? AND status='classé' ORDER BY id DESC LIMIT ?", (t["id"], per_style)):
+            p = Path(r["stored_path"] or "")
+            if not p.exists():
+                continue
+            name = core.safe_name(f"{t['name']}_{r['id']}", 80) + ".pdf"
+            shutil.copy2(p, dest / name)
+            try:
+                cl = json.loads(r["fields_json"] or "{}").get("client") or ""
+            except ValueError:
+                cl = ""
+            vals = {"issuer": r["issuer"], "number": r["number"], "amount": r["amount"], "date": r["doc_date"], "doc_type": r["doc_type"], "category": r["category"], "rule_id": r["rule_id"], "status": "known", "client": cl}
+            expected[name] = {k: str(vals.get(k) or "") for k in core.CORPUS_FIELDS}
+            n += 1
+    (dest / "attendu.json").write_text(json.dumps(expected, ensure_ascii=False, indent=1), encoding="utf-8")
+    return n
+
+
+# ================================================================== 6. VALIDATION EN TABLEAU (logique sans interface)
+def batch_level(a, dec):
+    """Niveau d'un document dans le tableau de validation : 0 = sûr, 1 = à vérifier, 2 = doute (style inconnu, scan faible, incohérence, doublon possible)."""
+    if a.get("low_conf") or a.get("coherence") or a.get("near_dup") or a.get("status") != "known":
+        return 2
+    return 0 if (dec or {}).get("auto") else 1
+
+
+def batch_note(a, dec):
+    notes = []
+    if a.get("status") != "known":
+        notes.append("style non reconnu")
+    if a.get("low_conf"):
+        notes.append("scan de mauvaise qualité")
+    if a.get("coherence"):
+        notes.append("⚠ " + " ; ".join(a["coherence"]))
+    if a.get("near_dup"):
+        notes.append("ressemble à un document déjà archivé")
+    if not notes and not (dec or {}).get("auto"):
+        notes.extend((dec or {}).get("reasons") or [])
+    return " · ".join(notes)
+
+
+def batch_vals_from_cells(base, cells):
+    """Valeurs d'un document apres edition d'une ligne du tableau. cells : {'doc_type','issuer','date','number','amount','category'} (texte). La date accepte AAAA-MM-JJ ou JJ/MM/AAAA."""
+    v = dict(base)
+    v["fields"] = dict(base.get("fields") or {})
+    for k in ("doc_type", "issuer", "number", "category"):
+        if k in cells:
+            v[k] = str(cells[k]).strip()
+    if "amount" in cells:
+        txt = str(cells["amount"]).strip()
+        v["amount"] = core.amount_from_text(txt) or txt
+    if "date" in cells:
+        txt = str(cells["date"]).strip()
+        iso, y, mo = core.parse_date(txt) if txt else ("", "", "")
+        v["date"] = iso or txt
+        if y:
+            v["year"], v["month"] = y, mo
+    return v

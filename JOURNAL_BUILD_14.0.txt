@@ -1,4 +1,4 @@
-Journal de build 13.20 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 14.0 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -228,3 +228,10 @@ Journal de build 13.20 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 13.20 (apprendre pendant l'import) ===
 [OK] formulaire d'import construit (PySide6 simule) avec menu Apprentissage + note ; apprentissage immediat (valeur finale / client / date) ; start_learn ; learn_during_import : zones (editeur), creation d'un style depuis le document, valeur (remplacer / ajouter), saisies conservees, relecture forcee sur le style ; teach_final_value sans style (portee emetteur : ajout / remplacement) ; 89 tests OK
 [NON EXECUTE] Qt reel, PyMuPDF reel
+
+=== 14.0 ===
+[OK] 114 tests (110 + 4 d'interface reelle desactives par defaut) : confiance par champ, decision automatique, echantillon, doublon, file a controler, corrections, coherence (net/brut, HT+TVA/TTC, valeur, date), trous (2017-08), historique/restauration (apres oubli, style supprime), fusion, export/import de styles (logo, emplacements), fiabilite, syntheses, export comptable, integrite, corpus, niveaux et edition du tableau
+[OK] interface simulee (PySide6 factice) : pages tableau de bord / styles / outils / documents, formulaire atelier avec et sans style, commit_document (formulaire, auto), scan_done : auto, un par un, tableau, auto + tableau
+[OK] mesures sur 10 000 documents fictifs : toutes les requetes ajoutees < 0,1 s (trous 83 ms, synthese 24 ms)
+[ATTENTION] recherche de doublons : 8,4 s pour 4 000 documents tres homogenes (pire cas synthetique) ; non modifiee
+[NON EXECUTE] Qt reel, PyMuPDF reel, vrais PDF et vrais scans, tests/test_interface_reelle.py (a lancer avec tester_interface.bat)

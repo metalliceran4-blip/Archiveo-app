@@ -1,0 +1,292 @@
+# -*- coding: utf-8 -*-
+"""Tests Archiveo 14 : confiance et classement automatique, coherence, trous, historique / fusion / echange de styles, syntheses, export comptable, integrite, corpus."""
+import os, sys, json, tempfile, unittest, csv
+from pathlib import Path
+from datetime import date
+
+_TMP = tempfile.mkdtemp(prefix="archiveo_tests14_")
+os.environ["ARCHIVEO_DATA"] = _TMP
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import core as K  # noqa: E402
+
+
+def fresh():
+    for f in K.DIRS["base"].glob("archiveo.db*"):
+        f.unlink()
+    return K.Database()
+
+
+def doc(db, title, issuer, dtype, d, amount="", tid=None, client="", path="", status="classé", number=""):
+    db.conn.execute("INSERT INTO documents(title,issuer,doc_type,doc_date,year,month,amount,template_id,fields_json,stored_path,status,number,sha256,imported_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (title, issuer, dtype, d, d[:4], d[5:7], amount, tid, json.dumps({"client": client}), path, status, number, f"s{title}{d}", "2026-12-01T10:00:00"))
+    db.conn.commit()
+    return db.conn.execute("SELECT MAX(id) FROM documents").fetchone()[0]
+
+
+def analyse(tid, **kw):
+    a = {"template_id": tid, "status": "known", "template_score": 0.97, "doc_type": "Facture", "date": "2026-11-30", "issuer": "EDF", "number": "FA-1", "amount": "84,60",
+         "fields": {"client": "Jean"}, "text": "EDF facture", "low_conf": False}
+    a.update(kw)
+    return a
+
+
+class TestConfianceEtAuto(unittest.TestCase):
+    def setUp(self):
+        self.db = fresh()
+        self.tid = self.db.save_template("Edf", "Facture", "Factures", "edf", [])
+
+    def valider(self, n, **modif):
+        for _ in range(n):
+            a = analyse(self.tid)
+            v = {"date": a["date"], "issuer": a["issuer"], "number": a["number"], "amount": a["amount"], "fields": dict(a["fields"])}
+            v.update(modif)
+            self.db.record_trust(a, v)
+
+    def test_serie_de_lectures_justes_et_rupture(self):
+        self.valider(6)
+        t = self.db.trust_of(self.tid, "amount")
+        self.assertEqual((t["ok"], t["ko"], t["streak"], t["rate"]), (6, 0, 6, 1.0))
+        self.valider(1, amount="99,00")                                              # une correction de la valeur : la serie retombe, les autres champs non
+        self.assertEqual(self.db.trust_of(self.tid, "amount")["streak"], 0)
+        self.assertEqual(self.db.trust_of(self.tid, "date")["streak"], 7)
+        self.assertLess(self.db.trust_of(self.tid, "amount")["rate"], 1.0)
+
+    def test_decision_automatique(self):
+        a = analyse(self.tid)
+        self.assertFalse(self.db.auto_decision(a, sample_every=0)["auto"])             # style jamais valide : non
+        self.valider(5)
+        d = self.db.auto_decision(a, sample_every=0)
+        self.assertTrue(d["auto"], d)
+        self.assertFalse(self.db.auto_decision(analyse(self.tid, status="unknown"), sample_every=0)["auto"])
+        self.assertFalse(self.db.auto_decision(analyse(self.tid, amount=""), sample_every=0)["auto"])                 # valeur introuvable
+        self.assertFalse(self.db.auto_decision(analyse(self.tid, low_conf=True), sample_every=0)["auto"])
+        self.assertFalse(self.db.auto_decision(analyse(self.tid, template_score=0.8), sample_every=0)["auto"])
+        self.assertFalse(self.db.auto_decision(analyse(self.tid, date="2999-01-01"), sample_every=0)["auto"])         # incoherence : date future
+
+    def test_controle_par_echantillon(self):
+        self.valider(5)
+        res = [self.db.auto_decision(analyse(self.tid), sample_every=4)["auto"] for _ in range(8)]
+        self.assertEqual(res, [True, True, True, False, True, True, True, False])      # 1 sur 4 retourne en validation
+
+    def test_doublon_bloque_l_automatique(self):
+        self.valider(5)
+        did = doc(self.db, "EDF", "EDF", "Facture", "2026-11-30", "84,60", self.tid, "Jean", number="FA-1")
+        self.db.conn.execute("UPDATE documents SET sha256='dup' WHERE id=?", (did,)); self.db.conn.commit()
+        d = self.db.auto_decision(analyse(self.tid, sha256="dup"), sample_every=0)
+        self.assertFalse(d["auto"]); self.assertIn("doublon", d["reasons"][0])
+
+    def test_file_a_controler_et_corrections(self):
+        self.valider(5)
+        did = doc(self.db, "EDF", "EDF", "Facture", "2026-11-30", "84,60", self.tid, "Jean")
+        self.db.auto_mark(did)
+        self.assertEqual(self.db.auto_pending_count(), 1)
+        self.db.correct_doc_field(did, "amount", "90,00")                              # correction apres coup : la confiance du style retombe
+        self.assertEqual(self.db.auto_pending_count(), 0)
+        self.assertEqual(self.db.trust_of(self.tid, "amount")["streak"], 0)
+        did2 = doc(self.db, "EDF2", "EDF", "Facture", "2026-10-30", "80,00", self.tid, "Jean")
+        self.db.auto_mark(did2); before = self.db.trust_of(self.tid, "date")["ok"]
+        self.assertEqual(self.db.auto_review_accept([did2]), 1)                         # confirme : la confiance monte
+        self.assertEqual(self.db.trust_of(self.tid, "date")["ok"], before + 1)
+        self.db.correct_doc_field(did, "amount", "90,00")                              # meme valeur : aucune correction comptee
+        self.db.correct_doc_field(did, "issuer", "EDF")
+        self.assertEqual(self.db.trust_of(self.tid, "issuer")["ko"], 0)
+
+
+class TestCoherence(unittest.TestCase):
+    def test_net_superieur_au_brut(self):
+        txt = "BULLETIN DE PAIE\nSalaire brut 2 500,00\nNet à payer avant impôt 2 100,00"
+        self.assertEqual(K.coherence_issues(txt, "Fiche de paie", "2 100,00"), [])
+        self.assertTrue(any("dépasse le brut" in x for x in K.coherence_issues(txt, "Fiche de paie", "2 900,00")))
+
+    def test_ht_tva_ttc(self):
+        txt = "FACTURE\nTotal HT 100,00\nTotal TVA 20,00\nTotal TTC 120,00"
+        self.assertEqual(K.coherence_issues(txt, "Facture", "120,00"), [])
+        bad = txt.replace("Total TVA 20,00", "Total TVA 25,00")
+        self.assertTrue(any("TTC" in x for x in K.coherence_issues(bad, "Facture", "120,00")))
+
+    def test_valeur_et_date(self):
+        self.assertTrue(K.coherence_issues("", "Facture", "0,00"))
+        self.assertTrue(any("futur" in x for x in K.coherence_issues("", "Facture", "10,00", "2999-05-01")))
+        self.assertTrue(any("ancienne" in x for x in K.coherence_issues("", "Facture", "10,00", "1901-05-01")))
+        self.assertEqual(K.coherence_issues("", "Facture", "10,00", "2026-05-01", today=date(2026, 12, 28)), [])
+
+
+class TestTrous(unittest.TestCase):
+    def test_mois_manquant_au_milieu(self):
+        db = fresh()
+        for mo in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12):                            # le cas de la capture : 2017-08 absent
+            doc(db, f"p{mo}", "BUREAU 2000 SYSTEMS", "Fiche de paie", f"2017-{mo:02d}-31", "2 100,00", client="Jean")
+        for mo in (1, 2, 3, 4):
+            doc(db, f"e{mo}", "EDF", "Facture", f"2026-{mo:02d}-10", "50,00")        # serie complete : aucun trou
+        g = db.find_gaps()
+        self.assertEqual(len(g), 1)
+        self.assertEqual((g[0]["issuer"], g[0]["missing"], g[0]["first"], g[0]["last"], g[0]["n"]), ("BUREAU 2000 SYSTEMS", ["2017-08"], "2017-01", "2017-12", 11))
+
+    def test_series_irregulieres_ignorees(self):
+        db = fresh()
+        for d in ("2020-01-10", "2020-06-10", "2021-02-10", "2021-09-10", "2022-03-10"):
+            doc(db, d, "Garage", "Facture", d, "120,00")
+        self.assertEqual(db.find_gaps(), [])                                           # pas une serie mensuelle : pas de « trous »
+
+
+class TestStyles14(unittest.TestCase):
+    def setUp(self):
+        self.db = fresh()
+        z = [dict(field="montant", label="Valeur finale", x0=0.6, y0=0.8, x1=0.9, y1=0.85, page=0), dict(field="logo", label="Logo", x0=0.1, y0=0.05, x1=0.3, y1=0.1, page=0, logo_hash="h", logo_png=b"PNG")]
+        self.tid = self.db.save_template("Paie ACME", "Fiche de paie", "Paie", "acme", z, page_hash="h1", label_sig=json.dumps([["a", 0.1, 0.1]]), sig_samples=3, page_hashes=json.dumps(["h1"]), issuer_name="ACME SAS")
+        self.sc = K.zone_scopes(self.tid, "ACME SAS", "Fiche de paie")
+        for i in range(3):
+            self.db.conn.execute("INSERT INTO zone_votes(scope,field,page,x0,y0,x1,y1,label,col,votes) VALUES (?,?,?,?,?,?,?,?,?,?)", (self.sc[0], "amount", 0, .6, .8, .9, .85, "net a payer", 0, 4 + i))
+        self.db.conn.commit()
+
+    def test_historique_et_restauration_apres_oubli(self):
+        self.db.update_template(self.tid, "Paie ACME v2", "Fiche de paie", "Paie", "acme", "ACME SAS", "date")      # instantane AVANT la modification
+        self.db.forget_learning(self.tid, positions=True, hints=True, zone=True)
+        info = self.db.style_learning(self.tid)
+        self.assertEqual((info["positions"], info["zone"]), ([], False))
+        hist = self.db.style_history(self.tid)
+        self.assertGreaterEqual(len(hist), 2)
+        premiere = hist[-1]                                                           # la plus ancienne : etat initial
+        self.assertTrue(self.db.style_restore(premiere["id"]))
+        t = self.db.template_get(self.tid)
+        self.assertEqual(t["name"], "Paie ACME")
+        self.assertEqual({z["field"] for z in t["zones"]}, {"montant", "logo"})
+        self.assertEqual(next(z for z in t["zones"] if z["field"] == "logo")["logo_png"], b"PNG")
+        self.assertEqual(sum(p["votes"] for p in self.db.style_learning(self.tid)["positions"]), 4 + 5 + 6)           # emplacements appris retrouves
+        self.assertTrue(any("Avant restauration" in h["reason"] for h in self.db.style_history(self.tid)))             # la restauration est reversible
+
+    def test_pas_de_copie_inutile(self):
+        self.assertIsNotNone(self.db.style_snapshot(self.tid, "a"))
+        self.assertIsNone(self.db.style_snapshot(self.tid, "b"))                      # rien n'a change : pas de doublon
+
+    def test_restaurer_un_style_supprime(self):
+        self.db.delete_template(self.tid)
+        self.assertIsNone(self.db.template_get(self.tid))
+        hid = self.db.style_history(self.tid)[0]["id"]
+        self.assertTrue(self.db.style_restore(hid))
+        self.assertEqual(self.db.template_get(self.tid)["name"], "Paie ACME")
+
+    def test_fusion(self):
+        t2 = self.db.save_template("Paie ACME bis", "Fiche de paie", "Paie", "", [dict(field="date", label="Date", x0=0.1, y0=0.1, x1=0.3, y1=0.15, page=0)], page_hash="h2",
+                                   label_sig=json.dumps([["b", 0.2, 0.2]]), sig_samples=2, page_hashes=json.dumps(["h2"]))
+        did = doc(self.db, "p", "ACME SAS", "Fiche de paie", "2026-11-30", "2 100,00", t2)
+        self.db.conn.execute("INSERT INTO field_trust(template_id, field, ok, ko, streak) VALUES (?,?,?,?,?)", (t2, "amount", 8, 1, 3)); self.db.conn.commit()
+        out = self.db.merge_templates(self.tid, t2)
+        self.assertEqual(out["documents"], 1)
+        self.assertIsNone(self.db.template_get(t2))
+        k = self.db.template_get(self.tid)
+        self.assertEqual({z["field"] for z in k["zones"]}, {"montant", "logo", "date"})                   # zone manquante recuperee
+        self.assertEqual(set(json.loads(k["page_hashes"])), {"h1", "h2"}); self.assertEqual(k["sig_samples"], 5)
+        self.assertEqual(self.db.conn.execute("SELECT template_id FROM documents WHERE id=?", (did,)).fetchone()[0], self.tid)
+        self.assertEqual(self.db.trust_of(self.tid, "amount")["ok"], 8)
+        self.assertTrue(self.db.style_history(t2))                                    # le style absorbe reste restaurable
+
+    def test_export_import(self):
+        p = Path(_TMP) / "styles.json"
+        self.assertEqual(self.db.export_templates([self.tid], p), 1)
+        ids = self.db.import_templates(p)
+        self.assertEqual(len(ids), 1)
+        t = self.db.template_get(ids[0])
+        self.assertEqual(t["name"], "Paie ACME (importé)")
+        self.assertEqual({z["field"] for z in t["zones"]}, {"montant", "logo"})
+        self.assertEqual(next(z for z in t["zones"] if z["field"] == "logo")["logo_png"], b"PNG")
+        self.assertEqual([v["votes"] for v in self.db.style_learning(ids[0])["positions"] if v["scope"] == f"t{ids[0]}"][:1], [6])    # emplacements appris suivent, rattaches au NOUVEAU style
+        self.assertEqual(self.db.template_get(self.tid)["name"], "Paie ACME")        # l'original n'a pas bouge
+        Path(p).write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.db.import_templates(p)
+
+    def test_fiabilite(self):
+        t2 = self.db.save_template("Vieux", "Facture", "Factures", "", [])
+        for _ in range(25):
+            self.db.conn.execute("INSERT OR IGNORE INTO field_trust(template_id, field) VALUES (?,?)", (self.tid, "amount")); self.db.conn.execute("UPDATE field_trust SET ok=ok+1 WHERE template_id=? AND field='amount'", (self.tid,))
+        self.db.conn.commit()
+        doc(self.db, "p", "ACME SAS", "Fiche de paie", "2026-11-30", "2 100,00", self.tid)
+        self.db.conn.execute("UPDATE documents SET imported_at='2026-12-01T10:00:00'"); self.db.conn.commit()
+        st = {r["name"]: r["status"] for r in self.db.style_reliability(today=date(2026, 12, 28))}
+        self.assertEqual(st["Paie ACME"], "fiable"); self.assertEqual(st["Vieux"], "inutilisé")
+
+
+class TestSyntheses(unittest.TestCase):
+    def test_synthese_mensuelle_et_export(self):
+        db = fresh()
+        for mo, v in ((1, "2 000,00"), (2, "2 100,00"), (3, "2 200,00")):
+            doc(db, f"p{mo}", "ACME", "Fiche de paie", f"2024-{mo:02d}-28", v, client="Jean")
+        doc(db, "autre", "EDF", "Facture", "2024-02-10", "50,00")
+        s = db.summary_months("Fiche de paie", client="Jean")
+        self.assertEqual([(m["period"], m["total"]) for m in s["months"]], [("2024-01", 2000.0), ("2024-02", 2100.0), ("2024-03", 2200.0)])
+        self.assertEqual(s["years"], [{"year": "2024", "n": 3, "total": 6300.0}])
+        self.assertEqual(db.summary_months("Facture")["months"][0]["total"], 50.0)
+        f = db.summary_filters()
+        self.assertEqual((f["doc_types"], f["clients"], f["years"]), (["Facture", "Fiche de paie"], ["Jean"], ["2024"]))
+        dest = Path(_TMP) / "compta.csv"
+        n = K.export_accounting_csv(db.view_rows({}), dest)
+        self.assertEqual(n, 4)
+        with open(dest, encoding="utf-8-sig") as fh:
+            rows = list(csv.reader(fh, delimiter=";"))
+        self.assertEqual(rows[0][:6], ["Date", "Type", "Émetteur", "Numéro", "Libellé", "Valeur"])
+        self.assertIn("2100,00", [r[5] for r in rows])                                # virgule decimale, sans separateur de milliers
+
+
+class TestIntegrite(unittest.TestCase):
+    def test_controle(self):
+        db = fresh()
+        d = Path(_TMP) / "arch"; d.mkdir(exist_ok=True)
+        ok, vide, faux, absent, modif = (d / "ok.pdf"), (d / "vide.pdf"), (d / "faux.pdf"), (d / "absent.pdf"), (d / "modif.pdf")
+        ok.write_bytes(b"%PDF-1.4 ok"); vide.write_bytes(b""); faux.write_bytes(b"GIF89a"); modif.write_bytes(b"%PDF-1.4 avant")
+        ids = {n: doc(db, n.name, "X", "Facture", "2026-01-01", "1,00", path=str(n)) for n in (ok, vide, faux, absent, modif)}
+        r = db.integrity_scan()
+        self.assertEqual((r["checked"], len(r["missing"]), len(r["empty"]), len(r["not_pdf"]), len(r["modified"]), r["new_hashes"]), (5, 1, 1, 1, 0, 2))     # 1er passage : empreintes memorisees
+        modif.write_bytes(b"%PDF-1.4 apres")
+        r = db.integrity_scan()
+        self.assertEqual([x["id"] for x in r["modified"]], [ids[modif]])              # fichier change depuis le dernier controle
+        self.assertEqual(db.integrity_accept([ids[modif]]), 1)
+        self.assertEqual(db.integrity_scan()["modified"], [])
+        self.assertEqual(db.meta_get("integrity_problems"), "3")
+        self.assertEqual(len(db.integrity_scan(quick=True)["missing"]), 1)
+
+    def test_export_corpus(self):
+        db = fresh()
+        d = Path(_TMP) / "src"; d.mkdir(exist_ok=True); p = d / "a.pdf"; p.write_bytes(b"%PDF-1.4")
+        tid = db.save_template("Edf", "Facture", "Factures", "edf", [])
+        doc(db, "EDF", "EDF", "Facture", "2026-11-30", "84,60", tid, "Jean", path=str(p), number="FA-1")
+        out = Path(_TMP) / "corpus"
+        self.assertEqual(db.export_corpus(out, per_style=3), 1)
+        exp = json.loads((out / "attendu.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(exp), 1)
+        e = next(iter(exp.values()))
+        self.assertEqual((e["issuer"], e["amount"], e["date"], e["number"], e["status"]), ("EDF", "84,60", "2026-11-30", "FA-1", "known"))
+        self.assertTrue(all((out / n).exists() for n in exp))
+
+
+class TestTableau(unittest.TestCase):
+    def test_niveaux(self):
+        import ged14
+        sure = {"auto": True, "reasons": []}; pas = {"auto": False, "reasons": ["lecture de la date pas encore assez fiable (2 justes d'affilée)"]}
+        base = {"status": "known"}
+        self.assertEqual(ged14.batch_level(base, sure), 0)
+        self.assertEqual(ged14.batch_level(base, pas), 1)
+        self.assertEqual(ged14.batch_level({"status": "unknown"}, sure), 2)
+        self.assertEqual(ged14.batch_level(dict(base, low_conf=True), sure), 2)
+        self.assertEqual(ged14.batch_level(dict(base, coherence=["date dans le futur"]), sure), 2)
+        self.assertEqual(ged14.batch_level(dict(base, near_dup={"level": "possible"}), sure), 2)
+        self.assertIn("pas encore assez fiable", ged14.batch_note(base, pas))
+        self.assertIn("⚠ date dans le futur", ged14.batch_note(dict(base, coherence=["date dans le futur"]), sure))
+        self.assertEqual(ged14.batch_note(base, sure), "")
+
+    def test_valeurs_apres_edition(self):
+        import ged14
+        base = {"doc_type": "Facture", "issuer": "EDF", "number": "", "amount": "84,60", "date": "2026-11-30", "year": "2026", "month": "11", "category": "Factures", "fields": {"client": "Jean"}}
+        v = ged14.batch_vals_from_cells(base, {"issuer": " Orange ", "date": "05/03/2025", "amount": "1 234,50 €", "category": "Telephone"})
+        self.assertEqual((v["issuer"], v["date"], v["year"], v["month"], v["category"]), ("Orange", "2025-03-05", "2025", "03", "Telephone"))
+        self.assertEqual(v["amount"], core_amount("1 234,50"))
+        self.assertEqual(v["fields"], {"client": "Jean"}); self.assertEqual(base["issuer"], "EDF")        # la base n'est pas modifiee
+        self.assertEqual(ged14.batch_vals_from_cells(base, {"date": "n'importe quoi"})["date"], "n'importe quoi")
+
+
+def core_amount(s):
+    return K.amount_from_text(s)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,11 +1,22 @@
-# Archiveo 13.20
+# Archiveo 14.0
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.20.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.0.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 14.0 (28/12/2026)
+- **Tableau de bord** : trois cartes (classés automatiquement à contrôler, mois manquants, styles fiables), net des fiches de paie sur 12 mois, contrôle d'intégrité.
+- **Fenêtre d'import « atelier de lecture »** : panneau « Ce que le style a appris » avec une jauge par champ (part de lectures justes, série en cours), boutons Apprendre maintenant / Voir-oublier / Historique, alerte d'incohérence, Ctrl+Entrée pour classer, Ctrl+L pour classer plus tard.
+- **Classement automatique** (Outils, désactivé par défaut) : un document au style reconnu dont tous les champs ont été justes N fois d'affilée est classé sans fenêtre. Incohérence (net > brut, HT + TVA ≠ TTC, date future), doublon possible ou scan faible = validation. 1 document sur N est contrôlé quand même. Les documents classés ainsi attendent votre confirmation (tableau de bord) ; une correction ultérieure remet la confiance du champ à zéro.
+- **Validation en tableau** dès 3 documents (choix : tableau / un par un / toujours) : 🟢 sûrs cochés d'avance, 🟠 à vérifier, 🔴 en doute ; lignes non cochées mises en attente.
+- **Styles** : historique et restauration, fusion, export / import entre ordinateurs, tableau de fiabilité.
+- **Séries** : mois manquants au milieu d'une série, synthèse mensuelle (par type, émetteur, client, année), export comptable CSV.
+- **Archive** : contrôle d'intégrité (complet ou rapide, rapide chaque mois), export d'un corpus de test avec les valeurs validées.
+- **Outils** : `tester_performance.bat` (temps de réponse sur 10 000 documents fictifs), `tester_interface.bat` (tests de l'interface réelle).
+- Tests : 114 (4 d'interface réelle, lancés à part).
 
 ## Version 13.20 (28/12/2026) : apprendre pendant l'import
 - **Sélection sur le PDF = appris tout de suite.** Dans le formulaire d'import, « 🎯 Sur le PDF » (valeur finale, date, client) est mémorisé **immédiatement** : la valeur finale désignée remplace tout l'ancien apprentissage, les zones « date » et « client » du style sont mises à jour. Un message le confirme dans le formulaire. Les **documents suivants du lot sont relus** avec ce nouvel apprentissage avant de vous être présentés.

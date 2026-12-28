@@ -1,5 +1,14 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.0 (28/12/2026)
+- Tableau de bord : cartes « Classés automatiquement », « Mois manquants dans mes séries », « Styles fiables », graphique du net des fiches de paie, contrôle d'intégrité.
+- Fenêtre d'import « atelier de lecture » : fil d'ariane, panneau « Ce que le style a appris » (jauges de confiance par champ, actions Apprendre / Voir-oublier / Historique), alerte d'incohérence, raccourcis Ctrl+Entrée et Ctrl+L.
+- Classement automatique (désactivé par défaut) : style reconnu et tous les champs lus justes plusieurs fois d'affilée ; incohérence ou doublon = validation ; contrôle par échantillon ; file « à contrôler » ; correction ultérieure = confiance remise à zéro.
+- Validation en tableau (plusieurs documents) avec niveaux sûr / à vérifier / doute.
+- Styles : historique et restauration (copie avant chaque modification, oubli, fusion, suppression), fusion, export / import, fiabilité par style.
+- Trous au milieu des séries (fiches de paie, factures mensuelles), synthèse mensuelle, export comptable CSV.
+- Contrôle d'intégrité (présence, taille, PDF, empreinte SHA-256), export d'un corpus de test, outils de mesure (tester_performance.bat) et tests d'interface réelle (tester_interface.bat).
+- Nouveau code dans ged14.py (logique) et ui14.py (fenêtres) ; 114 tests (dont 4 d'interface réelle, à lancer à part).
 ## 13.20 (28/12/2026)
 - Apprentissage pendant l'import : sélection sur le PDF mémorisée immédiatement (les documents suivants du lot en profitent), menu « Apprentissage » du formulaire (zones du style avec le document en cours ou création d'un style, apprendre la valeur finale maintenant, voir / oublier l'apprentissage), relecture du document avec saisies conservées.
 ## 13.19 (28/12/2026)

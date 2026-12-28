@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.20 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 14.0 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.20"
+APP_VERSION = "14.0"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -7549,3 +7549,9 @@ def adopt_picked_amount(self, tid, a, value, doc_path, page, n, issuer="", doc_t
     self.refresh_learned()
     log(f"Valeur finale selectionnee a la main : tout l'ancien apprentissage oublie (style {tid}), zone remplacee, emplacement appris={out['learned']}")
     return out
+
+
+try:
+    import ged14  # noqa : modules Archiveo 14 (confiance, trous, historique des styles, syntheses, integrite)
+except Exception:
+    log_exception("Chargement de ged14")

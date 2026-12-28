@@ -1,0 +1,297 @@
+# -*- coding: utf-8 -*-
+"""Archiveo 14 - fenetres ajoutees (hors de main.py) : documents classes automatiquement a controler, trous dans les series, historique et fiabilite des styles,
+synthese mensuelle, controle d'integrite, validation en tableau. Les fonctions utilitaires de main.py (apercu PDF, ouverture de fichiers) sont passees en parametre."""
+import csv
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget,
+                               QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+import core
+import ged14
+from core import log, log_exception
+
+
+def label(text, kind=""):
+    w = QLabel(text); w.setObjectName(kind) if kind else None; w.setWordWrap(kind in ("muted", "warn", "step")); return w
+
+
+def fit(dlg, w, h, min_w=700, min_h=480):
+    try:
+        g = QApplication.primaryScreen().availableGeometry()
+        dlg.resize(max(min_w, min(w, g.width() - 60)), max(min_h, min(h, g.height() - 80)))
+    except Exception:
+        dlg.resize(w, h)
+
+
+def table(headers, widths=None):
+    t = QTableWidget(0, len(headers)); t.setHorizontalHeaderLabels(headers); t.setSelectionBehavior(QAbstractItemView.SelectRows); t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    t.horizontalHeader().setStretchLastSection(True); t.verticalHeader().setVisible(False)
+    for i, w_ in enumerate(widths or []):
+        t.setColumnWidth(i, w_)
+    return t
+
+
+def add_row(t, values, data=None):
+    i = t.rowCount(); t.insertRow(i)
+    for j, v in enumerate(values):
+        it = QTableWidgetItem(str(v if v is not None else "")); it.setData(Qt.UserRole, data); t.setItem(i, j, it)
+    return i
+
+
+def selected_data(t):
+    return sorted({t.item(ix.row(), 0).data(Qt.UserRole) for ix in t.selectedIndexes() if t.item(ix.row(), 0) is not None and t.item(ix.row(), 0).data(Qt.UserRole) is not None})
+
+
+# ---------------------------------------------------------------- documents classes automatiquement
+class AutoReviewDialog(QDialog):
+    """Documents classes sans validation : on les controle, on les confirme (la confiance du style monte) ou on les rouvre pour correction."""
+
+    def __init__(self, parent, db, open_path, reopen):
+        super().__init__(parent); self.db, self.open_path, self.reopen = db, open_path, reopen
+        self.setWindowTitle("Documents classés automatiquement : à contrôler"); fit(self, 1000, 620)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Ces documents ont été classés sans fenêtre de validation parce que leur style est sûr. Confirmez-les (la confiance du style augmente) ou rouvrez-les pour les corriger : toute correction fait retomber la confiance du champ concerné.", "muted"))
+        self.t = table(["Titre", "Émetteur", "Type", "Date", "Valeur", "Classé le"], [300, 150, 110, 90, 90, 130]); lay.addWidget(self.t, 1)
+        self.t.doubleClicked.connect(lambda *_: self.open_selected())
+        r = QHBoxLayout()
+        for txt, fn, sec in (("✔ Valider la sélection", self.accept_selected, False), ("✔ Tout valider", self.accept_all, True), ("↩ Rouvrir pour correction", self.reopen_selected, True), ("Ouvrir le PDF", self.open_selected, True), ("Fermer", self.accept, True)):
+            b = QPushButton(txt); b.clicked.connect(fn)
+            if sec: b.setObjectName("secondary")
+            r.addWidget(b)
+        lay.addLayout(r); self.load()
+
+    def load(self):
+        self.t.setRowCount(0); self.rows = self.db.auto_pending()
+        for r in self.rows:
+            add_row(self.t, [r["title"], r["issuer"], r["doc_type"], r["doc_date"], r["amount"], (r["ts"] or "")[:16].replace("T", " ")], r["id"])
+
+    def accept_selected(self):
+        ids = selected_data(self.t)
+        if not ids: QMessageBox.information(self, "Contrôle", "Sélectionnez des documents."); return
+        self.db.auto_review_accept(ids); self.load()
+
+    def accept_all(self):
+        self.db.auto_review_accept([r["id"] for r in self.rows]); self.load()
+
+    def open_selected(self):
+        ids = selected_data(self.t)
+        r = next((x for x in self.rows if ids and x["id"] == ids[0]), None)
+        if r and r["stored_path"]: self.open_path(r["stored_path"])
+
+    def reopen_selected(self):
+        ids = selected_data(self.t)
+        if not ids: QMessageBox.information(self, "Contrôle", "Sélectionnez des documents."); return
+        self.accept(); self.reopen(ids)
+
+
+# ---------------------------------------------------------------- trous dans les series
+class GapsDialog(QDialog):
+    def __init__(self, parent, gaps):
+        super().__init__(parent); self.setWindowTitle("Trous dans mes séries de documents"); fit(self, 960, 560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Mois absents AU MILIEU d'une série régulière (fiches de paie, factures mensuelles...). Les documents manquants à la fin d'une série sont signalés par les alertes du tableau de bord.", "muted"))
+        t = table(["Série", "Période couverte", "Documents", "Mois manquants"], [330, 170, 90, 300]); lay.addWidget(t, 1)
+        for g in gaps:
+            who = f"{g['issuer']} · {g['doc_type']}" + (f" · {g['client']}" if g.get("client") else "")
+            add_row(t, [who, f"{g['first']} → {g['last']}", g["n"], ", ".join(g["missing"])])
+        if not gaps: lay.addWidget(label("✔ Aucun trou détecté.", "step"))
+        b = QPushButton("Fermer"); b.setObjectName("secondary"); b.clicked.connect(self.accept); lay.addWidget(b)
+
+
+# ---------------------------------------------------------------- styles : historique et fiabilite
+class StyleHistoryDialog(QDialog):
+    def __init__(self, parent, db, tid, name):
+        super().__init__(parent); self.db, self.tid, self.restored = db, tid, False
+        self.setWindowTitle(f"Historique du style « {name} »"); fit(self, 780, 520, 600, 380)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Une copie complète du style (zones, logo, mise en page, emplacements et libellés appris) est faite avant chaque modification, oubli, fusion ou suppression. Restaurer une copie est lui-même réversible.", "muted"))
+        self.lst = QListWidget(); lay.addWidget(self.lst, 1)
+        r = QHBoxLayout(); b1 = QPushButton("↩ Restaurer cette copie"); b1.clicked.connect(self.restore); b2 = QPushButton("Fermer"); b2.setObjectName("secondary"); b2.clicked.connect(self.accept)
+        r.addWidget(b1); r.addWidget(b2); r.addStretch(); lay.addLayout(r); self.load()
+
+    def load(self):
+        self.lst.clear()
+        for h in self.db.style_history(self.tid):
+            it = QListWidgetItem(f"{h['ts'][:16].replace('T', ' ')}   —   {h['reason'] or 'copie'}"); it.setData(Qt.UserRole, h["id"]); self.lst.addItem(it)
+        if not self.lst.count(): self.lst.addItem("Aucune copie pour l'instant : elles se créent à la prochaine modification du style.")
+
+    def restore(self):
+        it = self.lst.currentItem()
+        if not it or it.data(Qt.UserRole) is None: return
+        if QMessageBox.question(self, "Restaurer", f"Remettre le style dans l'état du {it.text().split('   —')[0]} ?\nL'état actuel est d'abord copié dans l'historique : vous pourrez revenir en arrière.") != QMessageBox.Yes: return
+        if self.db.style_restore(it.data(Qt.UserRole)):
+            self.restored = True; QMessageBox.information(self, "Restaurer", "Style restauré."); self.load()
+
+
+class StyleReliabilityDialog(QDialog):
+    ICON = {"fiable": "🟢", "en apprentissage": "🟡", "à surveiller": "🟠", "inutilisé": "⚪"}
+
+    def __init__(self, parent, db):
+        super().__init__(parent); self.setWindowTitle("Fiabilité de mes styles"); fit(self, 940, 560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Part des champs lus justes (comparés à ce que vous avez validé) par style. 🟢 fiable : 20 lectures ou plus, 95 % justes · 🟠 à surveiller : moins de 85 % · ⚪ inutilisé : aucun document depuis 6 mois.", "muted"))
+        t = table(["", "Style", "Statut", "Documents", "Dernier import", "Lectures contrôlées", "Justes"], [30, 280, 130, 90, 110, 130, 80]); lay.addWidget(t, 1)
+        order = {"à surveiller": 0, "en apprentissage": 1, "fiable": 2, "inutilisé": 3}
+        for s in sorted(db.style_reliability(), key=lambda s: (order.get(s["status"], 9), s["name"].lower())):
+            add_row(t, [self.ICON.get(s["status"], ""), s["name"], s["status"], s["docs"], s["last"], s["samples"], f"{s['rate']:.0%}" if s["rate"] is not None else "-"], s["id"])
+        b = QPushButton("Fermer"); b.setObjectName("secondary"); b.clicked.connect(self.accept); lay.addWidget(b)
+
+
+# ---------------------------------------------------------------- synthese mensuelle
+class SummaryDialog(QDialog):
+    def __init__(self, parent, db):
+        super().__init__(parent); self.db = db; self.setWindowTitle("Synthèse mensuelle des valeurs"); fit(self, 960, 680)
+        lay = QVBoxLayout(self); f = db.summary_filters()
+        top = QHBoxLayout(); self.c_type, self.c_issuer, self.c_client, self.c_year = QComboBox(), QComboBox(), QComboBox(), QComboBox()
+        for cb, first, items in ((self.c_type, "Tous les types", f["doc_types"]), (self.c_issuer, "Tous les émetteurs", f["issuers"]), (self.c_client, "Tous les clients / destinataires", f["clients"]), (self.c_year, "Toutes les années", f["years"])):
+            cb.addItem(first, None)
+            for x in items: cb.addItem(x, x)
+            cb.currentIndexChanged.connect(self.refresh); top.addWidget(cb)
+        k = self.c_type.findData("Fiche de paie")
+        if k > 0: self.c_type.setCurrentIndex(k)
+        lay.addLayout(top); self.info = label("", "step"); lay.addWidget(self.info)
+        self.t = table(["Période", "Documents", "Total", "Moyenne", "Min", "Max", ""], [90, 90, 110, 110, 100, 100, 260]); lay.addWidget(self.t, 1)
+        r = QHBoxLayout(); b1 = QPushButton("Exporter en CSV..."); b1.setObjectName("secondary"); b1.clicked.connect(self.export); b2 = QPushButton("Fermer"); b2.setObjectName("secondary"); b2.clicked.connect(self.accept)
+        r.addWidget(b1); r.addWidget(b2); r.addStretch(); lay.addLayout(r); self.refresh()
+
+    def fmt(self, v):
+        return f"{v:,.2f}".replace(",", " ").replace(".", ",") + " €"
+
+    def refresh(self, *_):
+        s = self.db.summary_months(self.c_type.currentData(), self.c_issuer.currentData(), self.c_client.currentData(), self.c_year.currentData())
+        self.data = s; self.t.setRowCount(0); mx = max([m["total"] for m in s["months"]] or [1.0]) or 1.0
+        for mth in s["months"]:
+            i = add_row(self.t, [mth["period"], mth["n"], self.fmt(mth["total"]), self.fmt(mth["avg"]), self.fmt(mth["min"]), self.fmt(mth["max"])])
+            bar = QProgressBar(); bar.setRange(0, 1000); bar.setValue(int(1000 * mth["total"] / mx)); bar.setTextVisible(False); self.t.setCellWidget(i, 6, bar)
+        self.info.setText(" · ".join(f"{y['year']} : {self.fmt(y['total'])} ({y['n']} doc.)" for y in s["years"]) or "Aucune valeur pour ces critères.")
+
+    def export(self):
+        p, _ = QFileDialog.getSaveFileName(self, "Exporter la synthèse", "synthese_mensuelle.csv", "CSV (*.csv)")
+        if not p: return
+        with open(p, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh, delimiter=";"); w.writerow(["Période", "Documents", "Total", "Moyenne", "Min", "Max"])
+            for m in self.data["months"]: w.writerow([m["period"], m["n"]] + [f"{m[k]:.2f}".replace(".", ",") for k in ("total", "avg", "min", "max")])
+        QMessageBox.information(self, "Export", f"{len(self.data['months'])} ligne(s) exportée(s).")
+
+
+# ---------------------------------------------------------------- integrite
+class IntegrityDialog(QDialog):
+    def __init__(self, parent, db, open_folder):
+        super().__init__(parent); self.db, self.open_folder, self.res = db, open_folder, None
+        self.setWindowTitle("Contrôle d'intégrité de l'archive"); fit(self, 900, 600)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Vérifie que chaque document classé est toujours là, non vide, bien un PDF, et NON MODIFIÉ depuis le dernier contrôle (empreinte SHA-256 mémorisée au premier passage). Le contrôle complet lit tous les fichiers : quelques minutes pour une grosse archive.", "muted"))
+        self.prog = QProgressBar(); self.prog.setVisible(False); lay.addWidget(self.prog)
+        self.info = label(f"Dernier contrôle : {(db.meta_get('integrity_last') or 'jamais')[:16].replace('T', ' ')}", "step"); lay.addWidget(self.info)
+        self.lst = QListWidget(); lay.addWidget(self.lst, 1)
+        r = QHBoxLayout()
+        for txt, fn, sec in (("Contrôle complet", lambda: self.run(False), False), ("Contrôle rapide (présence)", lambda: self.run(True), True), ("Ces fichiers modifiés sont normaux", self.accept_modified, True), ("Ouvrir le dossier", self.open_sel, True), ("Fermer", self.accept, True)):
+            b = QPushButton(txt); b.clicked.connect(fn)
+            if sec: b.setObjectName("secondary")
+            r.addWidget(b)
+        lay.addLayout(r)
+
+    def run(self, quick):
+        self.prog.setVisible(True); self.prog.setValue(0); QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            def pr(v, msg): self.prog.setValue(v); QApplication.processEvents()
+            self.res = self.db.integrity_scan(pr, quick)
+        except Exception as e:
+            QApplication.restoreOverrideCursor(); log_exception("Controle d'integrite"); QMessageBox.warning(self, "Intégrité", str(e)); return
+        QApplication.restoreOverrideCursor(); self.prog.setVisible(False); r = self.res; self.lst.clear()
+        for key, lab in (("missing", "Fichier introuvable"), ("empty", "Fichier vide"), ("not_pdf", "Ce n'est plus un PDF"), ("modified", "Fichier modifié depuis le dernier contrôle")):
+            for it in r[key]:
+                li = QListWidgetItem(f"{lab} : {it['title']}   [{it['path']}]"); li.setData(Qt.UserRole, it); li.setData(Qt.UserRole + 1, key); self.lst.addItem(li)
+        n = sum(len(r[k]) for k in ("missing", "empty", "not_pdf", "modified"))
+        self.info.setText(f"{r['checked']} fichier(s) contrôlé(s) : " + ("✔ aucun problème" if not n else f"⚠ {n} problème(s)") + (f" · {r['new_hashes']} empreinte(s) mémorisée(s) pour la première fois" if r["new_hashes"] else ""))
+
+    def accept_modified(self):
+        ids = [self.lst.item(k).data(Qt.UserRole)["id"] for k in range(self.lst.count()) if self.lst.item(k).data(Qt.UserRole + 1) == "modified"]
+        if not ids: QMessageBox.information(self, "Intégrité", "Aucun fichier modifié dans la liste."); return
+        if QMessageBox.question(self, "Intégrité", f"Considérer ces {len(ids)} fichier(s) comme normaux (retouche, remplacement voulu) et mémoriser leur nouvelle empreinte ?") == QMessageBox.Yes:
+            self.db.integrity_accept(ids); self.run(False)
+
+    def open_sel(self):
+        it = self.lst.currentItem()
+        if it and it.data(Qt.UserRole): self.open_folder(it.data(Qt.UserRole)["path"])
+
+
+# ---------------------------------------------------------------- validation en tableau
+class BatchValidateDialog(QDialog):
+    """Valider plusieurs documents d'un coup : un tableau (corrigez les cellules), l'aperçu du PDF de la ligne, les documents sûrs déjà cochés."""
+    COLS = ["✔", "Confiance", "Fichier", "Type", "Émetteur", "Date", "Numéro", "Valeur", "Rangement", "Remarque"]
+    ICON = {0: "🟢 sûr", 1: "🟠 à vérifier", 2: "🔴 doute"}
+    EDIT = {3: "doc_type", 4: "issuer", 5: "date", 6: "number", 7: "amount", 8: "category"}
+
+    def __init__(self, parent, db, docs, make_vals, preview_cls, details_fn):
+        super().__init__(parent); self.db, self.make_vals, self.details_fn, self.result_rows = db, make_vals, details_fn, []
+        self.setWindowTitle(f"Valider {len(docs)} documents en tableau"); fit(self, 1500, 820, 1000, 560)
+        outer = QHBoxLayout(self); left = QVBoxLayout(); outer.addLayout(left, 7)
+        left.addWidget(label("Corrigez les cellules si besoin, cochez les documents à classer. Les 🟢 sûrs sont cochés d'avance ; les 🟠 et 🔴 demandent un coup d'œil. Les lignes non cochées sont mises « en attente » (rien n'est perdu). « Détails » ouvre la fenêtre complète d'un document. Ctrl+Entrée : classer les lignes cochées.", "muted"))
+        self.t = QTableWidget(0, len(self.COLS)); self.t.setHorizontalHeaderLabels(self.COLS); self.t.setSelectionBehavior(QAbstractItemView.SelectRows); self.t.verticalHeader().setVisible(False)
+        for j, w_ in enumerate((34, 100, 200, 100, 140, 95, 100, 90, 110)): self.t.setColumnWidth(j, w_)
+        self.t.horizontalHeader().setStretchLastSection(True); left.addWidget(self.t, 1)
+        self.only_doubt = QCheckBox("N'afficher que les documents à vérifier ou en doute"); self.only_doubt.toggled.connect(self.apply_filter); left.addWidget(self.only_doubt)
+        self.docs = []
+        for a in docs:
+            try: dec = db.auto_decision(a, sample_every=0, count=False)
+            except Exception: log_exception("Niveau de confiance"); dec = {"auto": False, "reasons": []}
+            self.docs.append({"a": a, "vals": make_vals(a), "level": ged14.batch_level(a, dec), "note": ged14.batch_note(a, dec)})
+        self.t.blockSignals(True)
+        for d in self.docs: self.add(d)
+        self.t.blockSignals(False)
+        r = QHBoxLayout()
+        for txt, fn, sec in (("Cocher les 🟢 sûrs", self.check_sure, True), ("Tout cocher", lambda: self.check_all(True), True), ("Tout décocher", lambda: self.check_all(False), True), ("Détails…", self.details, True), ("Annuler (tout ignorer)", self.reject, True), ("✔ Classer les lignes cochées", self.accept, False)):
+            b = QPushButton(txt); b.clicked.connect(fn)
+            if sec: b.setObjectName("secondary")
+            r.addWidget(b)
+        left.addLayout(r)
+        self.preview = preview_cls(); self.preview.setMinimumWidth(380); outer.addWidget(self.preview, 4)
+        self.t.currentCellChanged.connect(lambda cur, _c, _p, _q: self.show_preview(cur))
+        sc = QShortcut(QKeySequence("Ctrl+Return"), self); sc.activated.connect(self.accept)
+        if self.docs: self.t.selectRow(0); self.show_preview(0)
+
+    def add(self, d):
+        i = self.t.rowCount(); self.t.insertRow(i); v, a = d["vals"], d["a"]
+        chk = QTableWidgetItem(""); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable); chk.setCheckState(Qt.Checked if d["level"] == 0 else Qt.Unchecked); self.t.setItem(i, 0, chk)
+        for j, txt in ((1, self.ICON[d["level"]]), (2, a["original_name"]), (9, d["note"])):
+            it = QTableWidgetItem(txt); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, j, it)
+        self.fill(i, v)
+
+    def fill(self, i, v):
+        for j, k in self.EDIT.items(): self.t.setItem(i, j, QTableWidgetItem(str(v.get(k) or "")))
+
+    def apply_filter(self, on):
+        for i, d in enumerate(self.docs): self.t.setRowHidden(i, bool(on) and d["level"] == 0)
+
+    def show_preview(self, row):
+        if row is None or not 0 <= row < len(self.docs): return
+        a = self.docs[row]["a"]; p = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
+        self.preview.load(p)
+
+    def check_sure(self):
+        for i, d in enumerate(self.docs): self.t.item(i, 0).setCheckState(Qt.Checked if d["level"] == 0 else Qt.Unchecked)
+
+    def check_all(self, on):
+        for i in range(self.t.rowCount()):
+            if not self.t.isRowHidden(i): self.t.item(i, 0).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def row_vals(self, i):
+        d = self.docs[i]
+        return ged14.batch_vals_from_cells(d["vals"], {k: (self.t.item(i, j).text() if self.t.item(i, j) else "") for j, k in self.EDIT.items()})
+
+    def details(self):
+        i = self.t.currentRow()
+        if not 0 <= i < len(self.docs): return
+        nv = self.details_fn(self.docs[i]["a"], self.row_vals(i))
+        if nv: self.docs[i]["vals"] = nv; self.fill(i, nv)
+
+    def accept(self):
+        self.result_rows = []
+        for i, d in enumerate(self.docs):
+            if self.t.item(i, 0).checkState() == Qt.Checked: self.result_rows.append({"a": d["a"], "vals": self.row_vals(i)})
+        if not self.result_rows and QMessageBox.question(self, "Valider en tableau", "Aucune ligne cochée : mettre tous ces documents en attente ?") != QMessageBox.Yes: return
+        super().accept()
