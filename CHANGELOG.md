@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.1 (28/12/2026)
+- Page Outils : elle défile maintenant verticalement ; les cartes ne sont plus écrasées (textes et boutons coupés) ; réglages du classement automatique présentés sur une ligne chacun ; tableau de diagnostic à hauteur minimale.
 ## 14.0 (28/12/2026)
 - Tableau de bord : cartes « Classés automatiquement », « Mois manquants dans mes séries », « Styles fiables », graphique du net des fiches de paie, contrôle d'intégrité.
 - Fenêtre d'import « atelier de lecture » : fil d'ariane, panneau « Ce que le style a appris » (jauges de confiance par champ, actions Apprendre / Voir-oublier / Historique), alerte d'incohérence, raccourcis Ctrl+Entrée et Ctrl+L.

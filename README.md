@@ -1,11 +1,14 @@
-# Archiveo 14.0
+# Archiveo 14.1
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.0.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.1.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 14.1 (28/12/2026)
+- Page Outils avec défilement vertical (cartes lisibles même dans une fenêtre basse) et réglages du classement automatique réorganisés.
 
 ## Version 14.0 (28/12/2026)
 - **Tableau de bord** : trois cartes (classés automatiquement à contrôler, mois manquants, styles fiables), net des fiches de paie sur 12 mois, contrôle d'intégrité.

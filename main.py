@@ -4887,16 +4887,18 @@ class MainWindow(QMainWindow):
         v14.addWidget(label("Un document dont le style est reconnu et dont TOUS les champs ont été lus justes plusieurs fois d'affilée est classé sans fenêtre de validation. Il reste dans « Classés automatiquement » (tableau de bord) jusqu'à ce que vous le confirmiez ; une correction ultérieure fait retomber la confiance du champ. Une incohérence (net supérieur au brut, HT + TVA différent du TTC, date future) ou un doublon possible renvoie toujours en validation. Désactivé par défaut.", "muted"))
         self.auto_cb = QCheckBox("Classer automatiquement les documents sûrs"); self.auto_cb.setChecked(str(self.settings.value("auto_on", "false")).lower() == "true")
         self.auto_cb.toggled.connect(lambda v: self.settings.setValue("auto_on", "true" if v else "false")); v14.addWidget(self.auto_cb)
-        fa = QHBoxLayout(); fa.addWidget(label("Lectures justes d'affilée exigées :", "muted")); sp1 = QSpinBox(); sp1.setRange(3, 50); sp1.setValue(int(self.settings.value("auto_streak", 5))); sp1.valueChanged.connect(lambda v: self.settings.setValue("auto_streak", v)); fa.addWidget(sp1)
-        fa.addWidget(label("   Contrôle par échantillon : 1 document sur", "muted")); sp2 = QSpinBox(); sp2.setRange(0, 100); sp2.setSpecialValueText("jamais"); sp2.setValue(int(self.settings.value("auto_sample", 10))); sp2.valueChanged.connect(lambda v: self.settings.setValue("auto_sample", v)); fa.addWidget(sp2)
-        fa.addWidget(label("   Plusieurs documents importés :", "muted")); cb_b = QComboBox()
+        def setting_row(text, widget):
+            rw = QHBoxLayout(); lb = label(text, "muted"); lb.setWordWrap(False); lb.setMinimumWidth(360); rw.addWidget(lb); rw.addWidget(widget); rw.addStretch(); v14.addLayout(rw)
+        sp1 = QSpinBox(); sp1.setRange(3, 50); sp1.setValue(int(self.settings.value("auto_streak", 5))); sp1.valueChanged.connect(lambda v: self.settings.setValue("auto_streak", v)); setting_row("Lectures justes d'affilée exigées", sp1)
+        sp2 = QSpinBox(); sp2.setRange(0, 100); sp2.setSpecialValueText("jamais"); sp2.setValue(int(self.settings.value("auto_sample", 10))); sp2.valueChanged.connect(lambda v: self.settings.setValue("auto_sample", v)); setting_row("Contrôle par échantillon : 1 document sur", sp2)
+        cb_b = QComboBox()
         for lab_, val_ in (("me demander", "ask"), ("toujours en tableau", "always"), ("toujours un par un", "never")): cb_b.addItem(lab_, val_)
-        cb_b.setCurrentIndex(max(0, cb_b.findData(str(self.settings.value("batch_mode", "ask"))))); cb_b.currentIndexChanged.connect(lambda i: self.settings.setValue("batch_mode", cb_b.itemData(i))); fa.addWidget(cb_b); fa.addStretch(); v14.addLayout(fa)
+        cb_b.setCurrentIndex(max(0, cb_b.findData(str(self.settings.value("batch_mode", "ask"))))); cb_b.currentIndexChanged.connect(lambda i: self.settings.setValue("batch_mode", cb_b.itemData(i))); setting_row("Quand plusieurs documents sont importés", cb_b)
         self.integ_cb = QCheckBox("Vérifier la présence des fichiers de l'archive une fois par mois (rapide)"); self.integ_cb.setChecked(str(self.settings.value("integrity_auto", "true")).lower() == "true")
         self.integ_cb.toggled.connect(lambda v: self.settings.setValue("integrity_auto", "true" if v else "false")); v14.addWidget(self.integ_cb)
         rb = QHBoxLayout()
         for txt_, fn_ in (("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui)):
-            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); rb.addWidget(b_)
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setMinimumHeight(34); b_.clicked.connect(fn_); rb.addWidget(b_)
         rb.addStretch(); v14.addLayout(rb); l.addWidget(c14)
         c5 = card(); v5 = QVBoxLayout(c5); v5.addWidget(label("Rangement des fichiers : par année (paie : par destinataire)", "h2"))
         v5.addWidget(label("Les documents sont rangés dans Bibliothèque / Rangement / Année (« Sans date » si la date est inconnue). Les fiches de paie sont rangées par destinataire : Rangement / Destinataire / Année (« Sans destinataire » si le nom n'est pas lu). Cette commande range d'un seul coup tous les documents déjà classés, supprime les dossiers devenus vides et crée un journal permettant d'annuler.", "muted"))
@@ -4944,9 +4946,10 @@ class MainWindow(QMainWindow):
         b5 = QPushButton("⚡ Optimiser la base..."); b5.setObjectName("secondary"); b5.clicked.connect(self.optimize_db_ui)
         r.addWidget(b1); r.addWidget(b0); r.addWidget(b4); r.addWidget(b5); r.addWidget(b2); r.addWidget(b3); r.addStretch(); v3.addLayout(r)
         self.diag_table = QTableWidget(0, 3); self.diag_table.setHorizontalHeaderLabels(["Contrôle", "État", "Détail"]); self.diag_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.diag_table.setEditTriggers(QAbstractItemView.NoEditTriggers); v3.addWidget(self.diag_table, 1); l.addWidget(c3, 1)
+        self.diag_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.diag_table.setMinimumHeight(240); v3.addWidget(self.diag_table, 1); l.addWidget(c3, 1)
         self.diag_rows = []
-        return w
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(w); sc.setFrameShape(QFrame.NoFrame)             # la page défile : aucune carte n'est écrasée quand la fenêtre est basse
+        return sc
 
     def watch_browse(self):
         d = QFileDialog.getExistingDirectory(self, "Dossier à surveiller", self.watch_dir.text() or str(Path.home()))
