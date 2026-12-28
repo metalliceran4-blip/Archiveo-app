@@ -1205,5 +1205,76 @@ class TestOubliDuStyle(unittest.TestCase):
         self.assertTrue(K.LEARNED_ZONES)
 
 
+class TestSelectionFaitFoi(unittest.TestCase):
+    """13.19 : la valeur finale designee a la main sur le PDF est la reference : tout l'ancien apprentissage est oublie."""
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        self.db = K.Database()
+        self.old_fitz = K.fitz
+        self.docs = {}
+        K.fitz = types.SimpleNamespace(open=lambda p: self.docs[str(p)])
+        K.LEARNED_ZONES, K.LEARNED_STATS = {}, {}
+        self.tid = self.db.save_template("Facture ACME", "Facture", "Factures", "acme", [dict(field="montant", label="Valeur finale", x0=0.1, y0=0.3, x1=0.9, y1=0.35, page=0)], issuer_name="ACME SAS")
+        self.sc = K.zone_scopes(self.tid, "ACME SAS", "Facture")
+
+    def tearDown(self):
+        K.fitz = self.old_fitz
+        K.LEARNED_ZONES, K.LEARNED_STATS = {}, {}
+
+    def _pdf(self, name, doc):
+        p = K.DIRS["tmp"] / name
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"%PDF")
+        self.docs[str(p)] = doc
+        return p
+
+    def _facture(self):
+        """Le meme montant apparait deux fois : en haut (« net a payer ») et en bas (« reste a regler »)."""
+        return _FakeDoc([_FakePage([
+            (300, [(50, "NET"), (80, "A"), (95, "PAYER"), (470, "2"), (482, "100,00")]),
+            (700, [(50, "RESTE"), (100, "A"), (115, "REGLER"), (470, "2"), (482, "100,00")]),
+        ])])
+
+    def test_la_designation_remplace_tout(self):
+        ancien = self._pdf("s0.pdf", _bulletin("2 100,00"))
+        for _ in range(6):
+            self.db.learn_field_position("amount", {}, "2 100,00", ancien, self.tid, "ACME SAS", "Facture", bootstrap=True)
+        self.db.record_field_feedback("amount", None, self.tid, "ACME SAS", "NET A PAYER AVANT IMPOT 2 100,00", "", "2 100,00", "import")
+        self.assertTrue(self.db.style_learning(self.tid)["positions"] and self.db.style_learning(self.tid)["hints"])
+        doc = self._pdf("s1.pdf", self._facture())
+        n = (470 / 600.0, 700 / 800.0, 560 / 600.0, 712 / 800.0)                                     # rectangle trace sur la ligne du bas
+        out = self.db.adopt_picked_amount(self.tid, {}, "2 100,00", doc, 0, n, "ACME SAS", "Facture", "RESTE A REGLER 2 100,00", "")
+        self.assertTrue(out["zone"] and out["learned"])
+        info = self.db.style_learning(self.tid)
+        self.assertEqual([(p["label"], p["votes"]) for p in info["positions"]], [("reste a regler", 1)] * len(info["positions"]))   # plus aucune trace des anciens emplacements
+        self.assertNotIn("net a payer avant impot", " ".join(p["label"] for p in info["positions"]))
+        self.assertNotIn("net a payer avant impot", " ".join(h["hint"] for h in info["hints"]))        # ni des anciens libelles
+        self.assertEqual((info["ok"], info["ko"]), (0, 0))                                              # ni de l'ancienne fiabilite
+        z = next(z for z in self.db.template_get(self.tid)["zones"] if z["field"] == "montant")
+        self.assertAlmostEqual(z["y0"], n[1]); self.assertAlmostEqual(z["x0"], n[0])                   # la zone du style EST le rectangle designe
+
+    def test_c_est_l_emplacement_designe_qui_est_retenu_pas_le_meilleur_du_texte(self):
+        doc = self._pdf("s2.pdf", self._facture())
+        haut = (470 / 600.0, 300 / 800.0, 560 / 600.0, 312 / 800.0)
+        self.db.adopt_picked_amount(self.tid, {}, "2 100,00", doc, 0, haut, "ACME SAS", "Facture")
+        self.assertEqual([p["label"] for p in self.db.style_learning(self.tid)["positions"]][0], "net a payer")
+        bas = (470 / 600.0, 700 / 800.0, 560 / 600.0, 712 / 800.0)
+        self.db.adopt_picked_amount(self.tid, {}, "2 100,00", doc, 0, bas, "ACME SAS", "Facture")
+        labels = {p["label"] for p in self.db.style_learning(self.tid)["positions"]}
+        self.assertEqual(labels, {"reste a regler"})                                                    # la 2e designation remplace la 1re
+
+    def test_sans_style_l_apprentissage_de_l_emetteur_est_remplace(self):
+        sc = K.zone_scopes(None, "ACME SAS", "Facture")
+        doc = self._pdf("s3.pdf", self._facture())
+        haut = (470 / 600.0, 300 / 800.0, 560 / 600.0, 312 / 800.0); bas = (470 / 600.0, 700 / 800.0, 560 / 600.0, 712 / 800.0)
+        for _ in range(4):
+            self.db.learn_field_position("amount", {}, "2 100,00", doc, None, "ACME SAS", "Facture", bootstrap=True, prefer_rect=(0, haut))
+        out = self.db.adopt_picked_amount(None, {}, "2 100,00", doc, 0, bas, "ACME SAS", "Facture")
+        self.assertFalse(out["zone"]); self.assertTrue(out["learned"])
+        self.db.refresh_learned()
+        self.assertEqual([(v["label"], v["votes"]) for v in K.LEARNED_ZONES[sc[0]]["amount"]], [("reste a regler", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

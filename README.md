@@ -1,11 +1,18 @@
-# Archiveo 13.18
+# Archiveo 13.19
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.18.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.19.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.19 (28/12/2026) : ce que vous désignez sur le PDF fait foi
+- **Sélection à la main = référence.** Quand vous entourez la valeur finale sur le PDF (à l'import avec « Sélectionner sur le PDF », ou en corrigeant la valeur finale d'un document classé), Archiveo **oublie tout ce que le style et l'émetteur avaient appris** pour la valeur finale (emplacements, libellés appris ou écartés, fiabilité), **remplace la zone « Valeur finale » du style par votre rectangle** et apprend l'emplacement **exactement là où vous l'avez désigné** (et non l'endroit du texte qu'il jugeait le plus probable, quand le même montant apparaît plusieurs fois). Plus aucune question « mémoriser ? » : c'est fait tout de suite, et un message le confirme.
+- **Une zone désignée prime sur les libellés appris** : les libellés ne peuvent plus écraser une valeur lue dans la zone du style.
+- Même principe pour les zones « date », « client », « numéro » et « émetteur » désignées à la main : la zone du style est remplacée immédiatement, sans question.
+- Sans style reconnu, la sélection remplace l'apprentissage de l'émetteur (même type de document).
+- Tests : 88.
 
 ## Version 13.18 (28/12/2026) : mieux apprendre un style, et lui faire oublier ce qu'il avait appris
 - **🧹 Apprentissage du style...** (page Styles) : montre ce que le style a appris — variantes de mise en page, étiquettes fixes, confirmations ; emplacements de la valeur finale (libellé, page, colonne, nombre de confirmations, fiabilité), libellés appris, zone dessinée — et permet de **l'oublier ou de le réapprendre**.

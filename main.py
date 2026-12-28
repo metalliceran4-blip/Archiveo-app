@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.18 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.19 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -5063,8 +5063,8 @@ class MainWindow(QMainWindow):
         try: self.db.relocate_documents([d["id"]])
         except Exception: log_exception("Rangement apres correction de date")
         self.auto_rename([d["id"]])
-        if dlg.picked and d["template_id"] and QMessageBox.question(self, "Zone « date » du style", "Mémoriser l'emplacement sélectionné comme zone « date » du style de ce document ?") == QMessageBox.Yes:
-            self.db.set_zone(d["template_id"], "date", dlg.picked[0], dlg.picked[1], "Date")
+        if dlg.picked and d["template_id"]:                              # selection a la main = reference : zone « date » du style remplacee, sans question
+            self.db.set_zone(d["template_id"], "date", dlg.picked[0], dlg.picked[1], "Date"); self.statusBar().showMessage("Zone « date » du style mise à jour d'après votre sélection.", 6000)
         self.refresh()
         if similar and QMessageBox.question(self, "Apprentissage", f"Date corrigée : {fr_date(dlg.result_iso)}.\nArchiveo a appris le libellé de cette date pour ce style / cet émetteur.\n\n{len(similar)} autre(s) document(s) du même style ou émetteur : les relire avec ce nouvel apprentissage ?") == QMessageBox.Yes:
             self.confirm_redetect(similar, False, "documents du même style / émetteur auraient une autre date avec ce que vous venez d'apprendre")
@@ -5104,8 +5104,13 @@ class MainWindow(QMainWindow):
             except Exception: log_exception("Rangement apres correction du client")
         self.auto_rename([d["id"]])
         zf = {"amount": "montant", "client": "client", "number": "numero", "issuer": "emetteur"}[field]
-        if dlg.picked and d["template_id"] and QMessageBox.question(self, "Zone du style", f"Mémoriser l'emplacement sélectionné comme zone « {zf} » du style de ce document ?") == QMessageBox.Yes:
-            self.db.set_zone(d["template_id"], zf, dlg.picked[0], dlg.picked[1], zf.capitalize())
+        if dlg.picked and field == "amount":                             # valeur finale designee sur le PDF : on oublie tout l'ancien apprentissage et on garde celle-ci
+            try:
+                self.db.adopt_picked_amount(d["template_id"], {}, dlg.result_value, d["stored_path"], dlg.picked[0], dlg.picked[1], d["issuer"], d["doc_type"], d["text"] or "", d["amount"] or "")
+                self.statusBar().showMessage("Valeur finale : votre sélection remplace tout ce que le style avait appris.", 6000)
+            except Exception: log_exception("Valeur finale selectionnee")
+        elif dlg.picked and d["template_id"]:
+            self.db.set_zone(d["template_id"], zf, dlg.picked[0], dlg.picked[1], zf.capitalize()); self.statusBar().showMessage(f"Zone « {zf} » du style mise à jour d'après votre sélection.", 6000)
         self.refresh()
         if similar and QMessageBox.question(self, "Apprentissage", f"Correction enregistrée ({nom}) : {dlg.result_value}.\nArchiveo a appris le libellé pour ce style / cet émetteur.\n\n{len(similar)} autre(s) document(s) du même style ou émetteur : les relire avec ce nouvel apprentissage ?") == QMessageBox.Yes:
             self.confirm_redetect_field(field, similar, False)
@@ -5498,11 +5503,16 @@ class MainWindow(QMainWindow):
                         self.db.record_field_feedback("number", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("number", ""), vals.get("number", ""), "import")
                         self.db.record_field_feedback("issuer", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("issuer", ""), vals.get("issuer", ""), "import")
                         self.db.detect_reminders(did)
-                        zn = {"date": "la date", "montant": "la valeur finale", "client": "le client"}
-                        for zf, pz in (getattr(dlg, "picked_zones", {}) or {}).items():
-                            if a.get("template_id") and QMessageBox.question(self, "Zone du style", f"Vous avez sélectionné {zn.get(zf, zf)} à la main. Mémoriser cet emplacement comme zone « {zf} » du style « {a.get('template_name') or ''} » pour les prochains documents ?") == QMessageBox.Yes:
+                        picked_ = getattr(dlg, "picked_zones", {}) or {}
+                        for zf, pz in picked_.items():                  # ce que vous avez designe a la main fait foi : memorise tout de suite, sans question
+                            if zf == "montant":
+                                wp2 = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
+                                self.db.adopt_picked_amount(a.get("template_id"), a, vals.get("amount"), wp2, pz[0], pz[1], vals.get("issuer"), vals.get("doc_type"), ftext, a.get("amount", ""))
+                                self.statusBar().showMessage("Valeur finale : votre sélection remplace tout ce que le style avait appris.", 6000)
+                            elif a.get("template_id"):
                                 self.db.set_zone(a["template_id"], zf, pz[0], pz[1], zf.capitalize())
-                        self.offer_zone_fix(a, vals, did)
+                                self.statusBar().showMessage(f"Zone « {zf} » du style mise à jour d'après votre sélection.", 6000)
+                        if not picked_: self.offer_zone_fix(a, vals, did)
                 except Exception: log_exception("Regles d'import")
                 if a.get("template_id") and a.get("page_sig") and (a.get("confirmed") or a.get("template_score", 1) < 0.98):
                     try:

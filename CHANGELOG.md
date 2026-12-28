@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.19 (28/12/2026)
+- Valeur finale désignée sur le PDF = référence : tout l'ancien apprentissage (emplacements, libellés, fiabilité) est oublié, la zone du style est remplacée par le rectangle désigné et l'emplacement est appris exactement là ; plus de question de mémorisation ; une zone désignée prime sur les libellés appris ; idem pour les zones date / client / numéro / émetteur.
 ## 13.18 (28/12/2026)
 - Apprentissage d'un style : fenêtre « Apprentissage du style » (voir, oublier, réapprendre la mise en page et l'emplacement de la valeur finale), enseigner une autre valeur finale en remplaçant l'ancien apprentissage, contradiction = l'ancien emplacement perd la moitié de ses confirmations et le nouveau en hérite, « Enseigner ce style » avec remplacement de la mise en page.
 ## 13.17 (27/12/2026)

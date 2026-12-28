@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.18 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.19 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.18"
+APP_VERSION = "13.19"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -1274,7 +1274,7 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
                     res["number"] = nx[0]["value"]
                     res["number_reason"] = f"Libellé appris « {nx[0]['label']} » (style / émetteur)" if nx[0]["hint"] else f"Libellé écarté après vos corrections : numéro lu après « {nx[0]['label']} »"
         ah, aa2 = hints_for(tid_, iss_, "amount"), hints_for(tid_, iss_, "amount", anti=True)
-        if ah or aa2:
+        if (ah or aa2) and not res.get("amount_zone"):                 # une zone designee a la main prime sur les libelles appris
             axs = find_amounts_ex(dtext, ah or None, aa2 or None)
             cur_v = res.get("amount") or ""
             cur_a = next((x for x in axs if cur_v.startswith(x["value"])), None) if cur_v else None
@@ -7060,7 +7060,7 @@ def _vote_position(self, scope, field, hit, weight=1):
 
 
 @_ext
-def learn_field_position(self, field, a, value, doc_path, template_id=None, issuer="", doc_type="", bootstrap=False, replace=False):
+def learn_field_position(self, field, a, value, doc_path, template_id=None, issuer="", doc_type="", bootstrap=False, replace=False, prefer_rect=None):
     """Apprend OU se trouve la valeur finale validee (ou corrigee) dans le PDF : libelle, colonne et zone, par style et par emetteur. Retourne {'learned','ok'}.
     Hors amorcage, compare aussi la lecture apprise de l'analyse a la valeur finale : succes / echec comptent pour la confiance (et un echec retire une confirmation)."""
     out = {"learned": False, "ok": None}
@@ -7092,6 +7092,16 @@ def learn_field_position(self, field, a, value, doc_path, template_id=None, issu
         d = fitz.open(str(doc_path))
         try:
             hits = locate_value(d, value)
+            if prefer_rect and hits:                    # la valeur designee a la main : on retient CET emplacement, pas le « meilleur » du texte
+                pg, n = prefer_rect
+                pg = len(d) - 1 if pg == -1 else int(pg)
+                def _ov(h):
+                    if h["page"] != pg: return -1.0
+                    ix = max(0.0, min(h["rect"][2], n[2]) - max(h["rect"][0], n[0])); iy = max(0.0, min(h["rect"][3], n[3]) - max(h["rect"][1], n[1]))
+                    return ix * iy
+                best = max(hits, key=_ov)
+                if _ov(best) > 0:
+                    hits = [best] + [h for h in hits if h is not best]
         finally:
             d.close()
     except Exception:
@@ -7518,3 +7528,24 @@ def teach_final_value(self, tid, path, value, replace=False, proposed="", text="
             log_exception("Libelle de la valeur enseignee")
     self.refresh_learned()
     return res
+
+
+@_ext
+def adopt_picked_amount(self, tid, a, value, doc_path, page, n, issuer="", doc_type="", text="", proposed=""):
+    """La valeur finale a ete SELECTIONNEE a la main sur le PDF : c'est la reference, sans discussion.
+    Tout ce que le style (et l'emetteur) avait appris pour la valeur finale est oublie, la zone du style est remplacee par ce rectangle, et l'emplacement est appris a cet endroit exact."""
+    out = {"zone": False, "learned": False, "forgot": {}}
+    if tid:
+        out["forgot"] = self.forget_learning(tid, positions=True, hints=True, zone=False)
+        self.set_zone(tid, "montant", page, n, "Valeur finale")
+        out["zone"] = True
+    res = self.learn_field_position("amount", {}, value, doc_path, tid, issuer, doc_type, bootstrap=True, replace=True, prefer_rect=(page, n))
+    out["learned"] = bool(res.get("learned"))
+    if text and value:
+        try:
+            self.record_field_feedback("amount", None, tid, issuer, text, proposed, value, "selection")
+        except Exception:
+            log_exception("Libelle de la valeur selectionnee")
+    self.refresh_learned()
+    log(f"Valeur finale selectionnee a la main : tout l'ancien apprentissage oublie (style {tid}), zone remplacee, emplacement appris={out['learned']}")
+    return out
