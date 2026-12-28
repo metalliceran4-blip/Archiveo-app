@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 13.20 (28/12/2026)
+- Apprentissage pendant l'import : sélection sur le PDF mémorisée immédiatement (les documents suivants du lot en profitent), menu « Apprentissage » du formulaire (zones du style avec le document en cours ou création d'un style, apprendre la valeur finale maintenant, voir / oublier l'apprentissage), relecture du document avec saisies conservées.
 ## 13.19 (28/12/2026)
 - Valeur finale désignée sur le PDF = référence : tout l'ancien apprentissage (emplacements, libellés, fiabilité) est oublié, la zone du style est remplacée par le rectangle désigné et l'emplacement est appris exactement là ; plus de question de mémorisation ; une zone désignée prime sur les libellés appris ; idem pour les zones date / client / numéro / émetteur.
 ## 13.18 (28/12/2026)

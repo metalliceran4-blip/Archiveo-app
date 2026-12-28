@@ -1,11 +1,21 @@
-# Archiveo 13.19
+# Archiveo 13.20
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.19.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.20.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.20 (28/12/2026) : apprendre pendant l'import
+- **Sélection sur le PDF = appris tout de suite.** Dans le formulaire d'import, « 🎯 Sur le PDF » (valeur finale, date, client) est mémorisé **immédiatement** : la valeur finale désignée remplace tout l'ancien apprentissage, les zones « date » et « client » du style sont mises à jour. Un message le confirme dans le formulaire. Les **documents suivants du lot sont relus** avec ce nouvel apprentissage avant de vous être présentés.
+- **Menu « 🧠 Apprentissage ▾ »** dans le formulaire d'import :
+  - **✎ Modifier les zones du style avec ce document** (le document en cours sert d'exemple dans l'éditeur, avec le zoom ; l'enregistrement met aussi à jour la mise en page reconnue) ou **✎ Créer un style depuis ce document** si aucun style n'est reconnu ;
+  - **🧠 Apprendre cette valeur finale maintenant** (Oui = remplacer l'ancien apprentissage, Non = l'ajouter) ; sans style reconnu, elle est apprise pour l'émetteur ;
+  - **🧹 Voir / oublier l'apprentissage du style**.
+  Après chaque action, le document est **relu avec ce qui vient d'être appris**, le formulaire se réaffiche et **vos saisies sont conservées**.
+- Si vous ignorez ensuite le document, ce qui a été appris reste appris.
+- Tests : 89.
 
 ## Version 13.19 (28/12/2026) : ce que vous désignez sur le PDF fait foi
 - **Sélection à la main = référence.** Quand vous entourez la valeur finale sur le PDF (à l'import avec « Sélectionner sur le PDF », ou en corrigeant la valeur finale d'un document classé), Archiveo **oublie tout ce que le style et l'émetteur avaient appris** pour la valeur finale (emplacements, libellés appris ou écartés, fiabilité), **remplace la zone « Valeur finale » du style par votre rectangle** et apprend l'emplacement **exactement là où vous l'avez désigné** (et non l'endroit du texte qu'il jugeait le plus probable, quand le même montant apparaît plusieurs fois). Plus aucune question « mémoriser ? » : c'est fait tout de suite, et un message le confirme.

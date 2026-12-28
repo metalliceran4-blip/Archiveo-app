@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.19 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.20 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.19"
+APP_VERSION = "13.20"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -7509,18 +7509,18 @@ def relearn_layout(self, tid, doc_hash, doc_sig_json, pages_sig=""):
 
 
 @_ext
-def teach_final_value(self, tid, path, value, replace=False, proposed="", text=""):
-    """Enseigne a un style la valeur finale d'un document : memorise ou elle se trouve (libelle, colonne, zone) et le libelle ; replace=True oublie d'abord l'ancien apprentissage."""
-    t = self.template_get(tid)
-    if not t:
+def teach_final_value(self, tid, path, value, replace=False, proposed="", text="", issuer="", doc_type=""):
+    """Enseigne la valeur finale d'un document (a un style, ou a defaut a son emetteur) : memorise ou elle se trouve (libelle, colonne, zone) et le libelle ; replace=True oublie d'abord l'ancien apprentissage."""
+    t = self.template_get(tid) if tid else None
+    if tid and not t:
         return {"learned": False}
-    if replace:
+    if replace and tid:
         self.forget_learning(tid, positions=True, hints=True, zone=False)
-    issuer, dtype = t.get("issuer_name") or "", t.get("doc_type") or ""
-    if not issuer:
+    issuer, dtype = issuer or (t or {}).get("issuer_name") or "", doc_type or (t or {}).get("doc_type") or ""
+    if not issuer and tid:
         r = self.conn.execute("SELECT issuer FROM documents WHERE template_id=? AND COALESCE(issuer,'')<>'' ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
         issuer = r["issuer"] if r else ""
-    res = self.learn_field_position("amount", {}, value, path, tid, issuer, dtype, bootstrap=True)
+    res = self.learn_field_position("amount", {}, value, path, tid, issuer, dtype, bootstrap=True, replace=bool(replace and not tid))
     if text:
         try:
             self.record_field_feedback("amount", None, tid, issuer, text, proposed, value, "enseignement")

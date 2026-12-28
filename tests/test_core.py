@@ -1264,6 +1264,20 @@ class TestSelectionFaitFoi(unittest.TestCase):
         labels = {p["label"] for p in self.db.style_learning(self.tid)["positions"]}
         self.assertEqual(labels, {"reste a regler"})                                                    # la 2e designation remplace la 1re
 
+    def test_enseigner_une_valeur_sans_style_pendant_l_import(self):
+        sc = K.zone_scopes(None, "ACME SAS", "Facture")
+        doc = self._pdf("s4.pdf", self._facture())
+        haut = (470 / 600.0, 300 / 800.0, 560 / 600.0, 312 / 800.0)
+        for _ in range(3):
+            self.db.learn_field_position("amount", {}, "2 100,00", doc, None, "ACME SAS", "Facture", bootstrap=True, prefer_rect=(0, haut))
+        res = self.db.teach_final_value(None, doc, "2 100,00", replace=False, issuer="ACME SAS", doc_type="Facture")
+        self.assertTrue(res["learned"])
+        self.db.refresh_learned()
+        self.assertEqual(sum(v["votes"] for v in K.LEARNED_ZONES[sc[0]]["amount"]), 4)                  # ajoute : 3 + 1
+        res = self.db.teach_final_value(None, doc, "2 100,00", replace=True, issuer="ACME SAS", doc_type="Facture")
+        self.db.refresh_learned()
+        self.assertEqual(sum(v["votes"] for v in K.LEARNED_ZONES[sc[0]]["amount"]), 1)                  # remplace : l'ancien est oublie
+
     def test_sans_style_l_apprentissage_de_l_emetteur_est_remplace(self):
         sc = K.zone_scopes(None, "ACME SAS", "Facture")
         doc = self._pdf("s3.pdf", self._facture())

@@ -1,4 +1,4 @@
-Journal de build 13.19 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 13.20 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -224,3 +224,7 @@ Journal de build 13.19 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 13.19 (la designation a la main fait foi) ===
 [OK] adopt_picked_amount : oubli des positions / libelles / fiabilite, zone du style remplacee par le rectangle designe, emplacement appris a l'endroit designe meme si le meme montant apparait deux fois, remplacement par une 2e designation, cas sans style (portee emetteur) ; zone explicite prioritaire sur les libelles appris ; plus de question de memorisation ; pages (PySide6 simule) ; 88 tests OK
 [NON EXECUTE] Qt reel, PyMuPDF reel (selection sur un vrai PDF)
+
+=== 13.20 (apprendre pendant l'import) ===
+[OK] formulaire d'import construit (PySide6 simule) avec menu Apprentissage + note ; apprentissage immediat (valeur finale / client / date) ; start_learn ; learn_during_import : zones (editeur), creation d'un style depuis le document, valeur (remplacer / ajouter), saisies conservees, relecture forcee sur le style ; teach_final_value sans style (portee emetteur : ajout / remplacement) ; 89 tests OK
+[NON EXECUTE] Qt reel, PyMuPDF reel

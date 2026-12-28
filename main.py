@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.19 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.20 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -1801,6 +1801,7 @@ class TemplateEditor(QDialog):
         if self.tpl:
             self.sample = QComboBox(); self.samples = db.template_documents(tid)
             for s in self.samples: self.sample.addItem(f"{s['title'][:40]}  ({s['doc_date'] or '?'})", s["stored_path"])
+            if str(pdf_path) not in {s["stored_path"] for s in self.samples}: self.sample.insertItem(0, "📄 Document en cours (import)", str(pdf_path))
             self.sample.addItem("Autre PDF...", "")
             self.sample.setCurrentIndex(next((k for k in range(self.sample.count()) if self.sample.itemData(k) == str(pdf_path)), self.sample.count() - 1 if not self.samples else 0))
             self.sample.activated.connect(self.on_sample); rows.insert(0, ("Document exemple", self.sample))
@@ -1936,9 +1937,10 @@ class ValidateDialog(QDialog):
     RETOUCH = 3
     RESCAN = 5
     RESTYLE = 6
+    LEARN = 7
 
     def __init__(self, parent, db, a, index, total):
-        super().__init__(parent); self.db, self.a = db, a; self.picked_zones = {}
+        super().__init__(parent); self.db, self.a = db, a; self.picked_zones = {}; self.picked_done = set(); self.learned_now = False; self.learn_action = ""
         self.setWindowTitle(f"Où ranger ce document ? ({index}/{total})"); fit_screen(self, 1340, 900, 1000, 640)
         outer = QHBoxLayout(self)
         self.pdf_view = ComparePdfPreview(); load_doc_preview(self.pdf_view, a)
@@ -1962,6 +1964,8 @@ class ValidateDialog(QDialog):
             b_style = QPushButton("🔁 Changer de style..." if a["template_id"] else "🔁 Rattacher à un style connu..."); b_style.setObjectName("secondary")
             b_style.setToolTip("Le style proposé n'est pas le bon ? Choisissez-en un autre (ou aucun) : le document est relu avec ses zones, et Archiveo apprend de votre choix.")
             b_style.clicked.connect(lambda: self.done(self.RESTYLE)); lay.addWidget(b_style)
+        self.learn_note = label("", "step"); self.learn_note.setWordWrap(True); self.learn_note.setVisible(False); lay.addWidget(self.learn_note)
+        if a.get("learn_note"): self.set_learn_note("✔ Appris : " + a["learn_note"] + ". Le document a été relu avec ce nouvel apprentissage ; vos saisies sont conservées.")
         lay.addWidget(label(f"{a['pages']} page(s) - OCR : {'oui' if a['ocr'] else 'non'}", "muted"))
         if a.get("scan_info"):
             lay.addWidget(label("🧹 Mode vieux scans : " + a["scan_info"], "muted"))
@@ -2031,6 +2035,12 @@ class ValidateDialog(QDialog):
         self.preview(); self.keep_preview()
         later_txt = "À vérifier plus tard" if a.get("low_conf") else "Classer plus tard"
         btns = QHBoxLayout()
+        b_learn = QPushButton("🧠 Apprentissage ▾"); b_learn.setObjectName("secondary"); b_learn.setToolTip("Apprendre pendant l'import : zones du style, valeur finale, oubli de l'ancien apprentissage")
+        mn = QMenu(b_learn)
+        mn.addAction("✎ Modifier les zones du style avec ce document" if a["template_id"] else "✎ Créer un style depuis ce document...", lambda: self.start_learn("zones"))
+        mn.addAction("🧠 Apprendre cette valeur finale maintenant", lambda: self.start_learn("value"))
+        if a["template_id"]: mn.addAction("🧹 Voir / oublier l'apprentissage du style...", lambda: self.start_learn("learning"))
+        b_learn.setMenu(mn); btns.addWidget(b_learn)
         for txt, fn, sec in (("Retoucher le scan…", lambda: self.done(self.RETOUCH), True), ("Ignorer", self.reject, True), (later_txt, lambda: self.done(self.LATER), True), ("Classer ici", self.accept, False)):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
@@ -2054,6 +2064,28 @@ class ValidateDialog(QDialog):
     def pick_date(self, d):
         self.date.setText(d["iso"] or ""); self.year.setText(d["year"]); self.month.setText(d["month"])
 
+    def start_learn(self, act):
+        """Apprentissage pendant l'import : on ferme ce formulaire, l'action s'execute, le document est relu avec ce qui vient d'etre appris, puis le formulaire se reaffiche."""
+        self.learn_action = act; self.done(self.LEARN)
+
+    def set_learn_note(self, txt):
+        self.learn_note.setText(txt); self.learn_note.setVisible(True)
+
+    def learn_now(self, zf, r):
+        """Selection a la main sur le PDF pendant l'import : memorisee TOUT DE SUITE (les documents suivants du lot en profitent), sans attendre le classement."""
+        a = self.a; tid = a.get("template_id")
+        path = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
+        try:
+            if zf == "montant":
+                self.db.adopt_picked_amount(tid, a, self.amount.text(), path, r["page"], r["n"], self.issuer.text(), self.doc_type.text(), a.get("date_text") or a.get("text", ""), a.get("amount", ""))
+                self.set_learn_note("✔ Appris tout de suite : votre sélection remplace tout ce que le style avait appris pour la valeur finale" + ("." if tid else " (pas de style reconnu : appris pour cet émetteur)."))
+            elif tid:
+                self.db.set_zone(tid, zf, r["page"], r["n"], zf.capitalize())
+                self.set_learn_note(f"✔ Appris tout de suite : zone « {zf} » du style mise à jour d'après votre sélection.")
+            else: return
+            self.picked_done.add(zf); self.learned_now = True
+        except Exception: log_exception("Apprentissage immediat")
+
     def reselect_field(self, kind):
         """Resélection de la valeur finale ou du client : rectangle sur le PDF."""
         a = self.a
@@ -2061,7 +2093,8 @@ class ValidateDialog(QDialog):
         dlg = PickDateDialog(self, path, a["original_name"], kind=kind)
         if dlg.exec() == QDialog.Accepted and dlg.result and dlg.result["value"]:
             (self.amount if kind == "amount" else self.extra["client"]).setText(dlg.result["value"])
-            self.picked_zones["montant" if kind == "amount" else "client"] = (dlg.result["page"], dlg.result["n"])
+            zf = "montant" if kind == "amount" else "client"
+            self.picked_zones[zf] = (dlg.result["page"], dlg.result["n"]); self.learn_now(zf, dlg.result)
 
     def reselect_date(self):
         """Resélection : on trace un rectangle autour de la bonne date sur le PDF ; Archiveo la lit et la met dans le champ."""
@@ -2071,7 +2104,7 @@ class ValidateDialog(QDialog):
         if dlg.exec() == QDialog.Accepted and dlg.result:
             r = dlg.result
             self.date.setText(r["iso"] or ""); self.year.setText(r["year"]); self.month.setText(r["month"])
-            self.picked_zones["date"] = (r["page"], r["n"]); self.date_note.setText("Date sélectionnée à la main sur le PDF : " + (fr_date(r["iso"]) if r["iso"] else f"{r['month']}/{r['year']}")); pass
+            self.picked_zones["date"] = (r["page"], r["n"]); self.learn_now("date", r); self.date_note.setText("Date sélectionnée à la main sur le PDF : " + (fr_date(r["iso"]) if r["iso"] else f"{r['month']}/{r['year']}")); pass
 
     def new_cat(self):
         n, ok = QInputDialog.getText(self, "Nouveau rangement", "Nom :")
@@ -5395,6 +5428,41 @@ class MainWindow(QMainWindow):
         b["confirmed"] = True
         return b
 
+    def learn_during_import(self, dlg, a, i, total):
+        """Apprentissage PENDANT l'import (menu « Apprentissage » du formulaire) : zones du style (ou creation d'un style) avec ce document, valeur finale, voir / oublier l'apprentissage ;
+        le document est ensuite relu avec ce qui vient d'etre appris (vos saisies sont conservees) et le formulaire se reaffiche ; les documents suivants du lot en profitent."""
+        act = getattr(dlg, "learn_action", ""); vals = dlg.values(); tid = a.get("template_id")
+        path = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
+        try:
+            if act == "zones":
+                ed = TemplateEditor(self, self.db, path, tid) if tid else TemplateEditor(self, self.db, path)
+                if ed.exec() != QDialog.Accepted: return a
+                if not tid: tid = self.db.conn.execute("SELECT MAX(id) FROM templates").fetchone()[0]; self.new_styles += 1
+            elif act == "learning" and tid:
+                StyleLearningDialog(self, self.db, tid).exec()
+            elif act == "value":
+                v = core.amount_from_text(vals.get("amount") or "") or (vals.get("amount") or "").strip()
+                if not v or core._amount_float(v) is None: QMessageBox.warning(self, "Valeur finale", "Saisissez d'abord la valeur finale dans le formulaire."); return a
+                ans = QMessageBox.question(self, "Apprendre la valeur finale", f"Apprendre où se trouve « {v} » dans ce document" + (" pour ce style" if tid else " pour cet émetteur") + " ?\n\nOui : REMPLACER ce qui avait été appris pour la valeur finale.\nNon : l'AJOUTER à ce qui avait été appris.", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+                if ans == QMessageBox.Cancel: return a
+                res = self.db.teach_final_value(tid, path, v, replace=(ans == QMessageBox.Yes), proposed=a.get("amount", ""), text=a.get("date_text") or a.get("text", ""), issuer=vals.get("issuer", ""), doc_type=vals.get("doc_type", ""))
+                if not res.get("learned"): QMessageBox.warning(self, "Valeur finale", f"« {v} » est introuvable dans le texte de ce PDF (scan sans texte lisible ?) : l'emplacement n'a pas pu être appris."); return a
+            else: return a
+        except Exception as e:
+            log_exception("Apprentissage pendant l'import"); QMessageBox.warning(self, "Apprentissage", f"Apprentissage impossible :\n{e}"); return a
+        self.relearn_rest = True
+        try: b = core.analyze_pdf(a["path"], self.db.templates(), force_tpl_id=tid, known_issuers=self.db.known_issuers(), orig_path=a.get("original_path") or None)
+        except Exception: log_exception("Re-analyse apres apprentissage"); return a
+        if tid: b["confirmed"] = True
+        if a.get("original_path") and not b.get("original_path"): b["original_path"] = a["original_path"]
+        for k in ("title", "category", "doc_type", "issuer", "number", "amount"):                     # vos saisies sont conservees
+            if str(vals.get(k) or "") != str(a.get(k) or ""): b[k] = vals[k]
+        if str(vals.get("date") or "") != str(a.get("date") or ""): b.update(date=vals["date"], year=vals.get("year", ""), month=vals.get("month", ""))
+        cl = (vals.get("fields") or {}).get("client", "")
+        if cl and cl != (a.get("fields") or {}).get("client", ""): b.setdefault("fields", {})["client"] = cl
+        b["learn_note"] = {"zones": "zones du style mises à jour", "value": "valeur finale apprise", "learning": "apprentissage du style revu"}.get(act, "")
+        return b
+
     def restyle_import(self, a, i, total):
         """Le style propose est faux : choix d'un autre style, d'aucun style, ou d'un nouveau ; le document est relu avec ce choix et le formulaire reaffiche."""
         pk = PickStyleDialog(self, self.db, a, i, total, allow_new=True, allow_later=False, allow_none=True, current=a.get("template_id"))
@@ -5444,15 +5512,17 @@ class MainWindow(QMainWindow):
     def scan_done(self, results):
         self.progress.setVisible(False); self.statusBar().clearMessage()
         valid = [a for a in results if "error" not in a]; err = len(results) - len(valid); ok = later = review = skipped = dup = known = reinforced = 0
-        self.new_styles = 0; rescan = None; dup_notes = []
+        self.new_styles = 0; self.relearn_rest = False; rescan = None; dup_notes = []
         for i, a in enumerate(valid, 1):
             if self.db.exists(a["sha256"]): dup += 1; continue
             try: ex = self.db.find_existing(a)
             except Exception: log_exception("Recherche de doublon"); ex = None
             if ex and ex["level"] == "identique":
                 dup += 1; dup_notes.append(f"{a['original_name']}  =  « {ex['row']['title']} »  ({ex['reasons'][0]})"); log(f"Doublon ignore : {a['original_name']} = {ex['row']['title']} ({ex['reasons'][0]})"); continue
-            if self.new_styles:
-                try: a = core.analyze_pdf(a["path"], self.db.templates(), known_issuers=self.db.known_issuers())
+            if self.new_styles or self.relearn_rest:                    # un style ou un apprentissage vient d'etre fait pendant l'import : ce document en profite
+                try:
+                    old_orig = a.get("original_path"); a = core.analyze_pdf(a["path"], self.db.templates(), known_issuers=self.db.known_issuers(), orig_path=old_orig or None)
+                    if old_orig and not a.get("original_path"): a["original_path"] = old_orig
                 except Exception: log_exception("Re-analyse")
             if a["status"] == "known": known += 1
             a = self.resolve_style(a, i, len(valid))
@@ -5468,7 +5538,10 @@ class MainWindow(QMainWindow):
                     ex2 = self.db.find_existing(a); a["near_dup"] = ex2 if ex2 and ex2["level"] != "identique" else None
                 except Exception: log_exception("Recherche de doublon"); a["near_dup"] = None
                 dlg = ValidateDialog(self, self.db, a, i, len(valid)); res = dlg.exec()
+                if getattr(dlg, "learned_now", False): self.relearn_rest = True
                 if res == ValidateDialog.RESCAN: rescan = dlg.rescan_settings; break
+                if res == ValidateDialog.LEARN:
+                    a = self.learn_during_import(dlg, a, i, len(valid)); continue
                 if res == ValidateDialog.RESTYLE:
                     a = self.restyle_import(a, i, len(valid)); continue
                 if res != ValidateDialog.RETOUCH: break
@@ -5505,6 +5578,7 @@ class MainWindow(QMainWindow):
                         self.db.detect_reminders(did)
                         picked_ = getattr(dlg, "picked_zones", {}) or {}
                         for zf, pz in picked_.items():                  # ce que vous avez designe a la main fait foi : memorise tout de suite, sans question
+                            if zf in getattr(dlg, "picked_done", set()): continue          # deja appris pendant l'import
                             if zf == "montant":
                                 wp2 = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
                                 self.db.adopt_picked_amount(a.get("template_id"), a, vals.get("amount"), wp2, pz[0], pz[1], vals.get("issuer"), vals.get("doc_type"), ftext, a.get("amount", ""))
