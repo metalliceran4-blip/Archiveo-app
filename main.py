@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.17 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
+"""Archiveo 13.18 - interface : reconnaissance de style renforcee (90 %), vieux scans, conservation legale, mises a jour, OCR."""
 import sys, os, re, shutil, datetime, json, threading, subprocess, time
 from pathlib import Path
 import core
@@ -2996,6 +2996,119 @@ class PickStyleDialog(QDialog):
         self.choice = ("tpl", it.data(Qt.UserRole)); self.accept()
 
 
+class TeachValueDialog(QDialog):
+    """Enseigner a un style la valeur finale de documents : on voit le PDF, on choisit (ou saisit) la bonne valeur, Archiveo memorise OU elle est ; la premiere fois, il peut oublier l'ancien apprentissage."""
+
+    def __init__(self, parent, db, tid, paths):
+        super().__init__(parent); self.db, self.tid, self.paths, self.i, self.learned_n, self.first, self.cur = db, tid, list(paths), 0, 0, True, {}
+        self.setWindowTitle("Enseigner la valeur finale d'un style"); fit_screen(self, 1280, 860, 980, 620)
+        outer = QHBoxLayout(self); self.preview = PdfPreview(); outer.addWidget(self.preview, 5)
+        side = QVBoxLayout(); self.title = label("", "h2"); self.title.setWordWrap(True); side.addWidget(self.title)
+        side.addWidget(label("Choisissez la bonne valeur finale dans la liste (lue dans le document) ou saisissez-la. Archiveo retient son libellé, sa colonne et sa zone, et la relira au même endroit.", "muted"))
+        self.cands = QListWidget(); side.addWidget(self.cands, 1)
+        self.value = QLineEdit(); self.value.setPlaceholderText("Valeur finale, ex. 2 100,00"); side.addWidget(self.value)
+        self.cands.currentItemChanged.connect(lambda cur, _p: self.value.setText(cur.data(Qt.UserRole)) if cur else None)
+        self.replace_cb = QCheckBox("Remplacer ce que le style avait appris pour la valeur finale (oublier l'ancien emplacement et les anciens libellés)"); self.replace_cb.setChecked(True); side.addWidget(self.replace_cb)
+        self.status = label("", "muted"); self.status.setWordWrap(True); side.addWidget(self.status)
+        b1 = QPushButton("✔ Apprendre cette valeur"); b1.clicked.connect(self.learn); b2 = QPushButton("Passer ce document"); b2.setObjectName("secondary"); b2.clicked.connect(self.skip)
+        b3 = QPushButton("Terminer"); b3.setObjectName("secondary"); b3.clicked.connect(self.accept)
+        for b in (b1, b2, b3): side.addWidget(b)
+        wrap = QWidget(); wrap.setLayout(side); wrap.setFixedWidth(470); outer.addWidget(wrap)
+        self.load()
+
+    def load(self):
+        path = self.paths[self.i]; self.title.setText(f"Document {self.i + 1} / {len(self.paths)} : {Path(path).name}"); self.preview.load(path)
+        self.cands.clear(); self.value.setText(""); self.cur = {}
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: self.cur = core.analyze_pdf(path, self.db.templates(), force_tpl_id=self.tid, known_issuers=self.db.known_issuers())
+        except Exception: log_exception("Lecture du document a enseigner")
+        finally: QApplication.restoreOverrideCursor()
+        cands = self.cur.get("amount_cands") or ([{"value": self.cur["amount"], "label": ""}] if self.cur.get("amount") else [])
+        for x in cands:
+            it = QListWidgetItem(f"{x['value']}   {('« ' + x['label'] + ' »') if x.get('label') else ''}"); it.setData(Qt.UserRole, x["value"]); self.cands.addItem(it)
+        if self.cands.count(): self.cands.setCurrentRow(0)
+        self.replace_cb.setVisible(self.first)
+
+    def next(self):
+        self.i += 1
+        if self.i >= len(self.paths): self.accept(); return
+        self.load()
+
+    def skip(self):
+        self.next()
+
+    def learn(self):
+        v = core.amount_from_text(self.value.text()) or self.value.text().strip()
+        if not v or core._amount_float(v) is None: QMessageBox.warning(self, "Valeur finale", "Saisissez une valeur finale valide (ex. 2 100,00)."); return
+        try: res = self.db.teach_final_value(self.tid, self.paths[self.i], v, replace=self.first and self.replace_cb.isChecked(), proposed=self.cur.get("amount", ""), text=self.cur.get("text", ""))
+        except Exception as e: log_exception("Enseigner la valeur finale"); QMessageBox.warning(self, "Valeur finale", str(e)); return
+        if not res.get("learned"):
+            QMessageBox.warning(self, "Valeur finale", f"La valeur « {v} » est introuvable dans le texte de ce PDF (scan sans texte lisible ?) : son emplacement n'a pas pu être appris."); return
+        self.first = False; self.learned_n += 1; self.next()
+
+
+class StyleLearningDialog(QDialog):
+    """Ce qu'un style a appris (mise en page, emplacements de la valeur finale, libelles) et comment le lui faire oublier ou le reapprendre."""
+
+    def __init__(self, parent, db, tid):
+        super().__init__(parent); self.db, self.tid = db, tid
+        t = db.template_get(tid) or {"name": "?"}; self.name = t["name"]
+        self.setWindowTitle(f"Apprentissage du style « {self.name} »"); fit_screen(self, 900, 700, 760, 520)
+        lay = QVBoxLayout(self); lay.addWidget(label(f"Apprentissage du style « {self.name} »", "h1"))
+        lay.addWidget(label("Mise en page reconnue", "h2")); self.layout_lbl = label("", "step"); self.layout_lbl.setWordWrap(True); lay.addWidget(self.layout_lbl)
+        r1 = QHBoxLayout(); b1 = QPushButton("🔄 Réapprendre depuis un document (remplace l'ancienne)..."); b1.clicked.connect(self.relearn)
+        b2 = QPushButton("Oublier la mise en page"); b2.setObjectName("secondary"); b2.clicked.connect(self.forget_layout); r1.addWidget(b1); r1.addWidget(b2); r1.addStretch(); lay.addLayout(r1)
+        lay.addWidget(label("Valeur finale (salaire net, total...)", "h2")); self.stat_lbl = label("", "muted"); self.stat_lbl.setWordWrap(True); lay.addWidget(self.stat_lbl)
+        self.pos_list = QListWidget(); lay.addWidget(self.pos_list, 1)
+        self.zone_cb = QCheckBox("Oublier aussi la zone « Valeur finale » dessinée sur ce style"); lay.addWidget(self.zone_cb)
+        r2 = QHBoxLayout(); b3 = QPushButton("🧠 Enseigner une autre valeur finale..."); b3.clicked.connect(self.teach_value)
+        b4 = QPushButton("🧹 Oublier ce que le style a appris pour la valeur finale"); b4.setObjectName("secondary"); b4.clicked.connect(self.forget_value); r2.addWidget(b3); r2.addWidget(b4); r2.addStretch(); lay.addLayout(r2)
+        close = QPushButton("Fermer"); close.setObjectName("secondary"); close.clicked.connect(self.accept); lay.addWidget(close)
+        self.refresh()
+
+    def refresh(self):
+        i = self.db.style_learning(self.tid)
+        if not i: return
+        self.layout_lbl.setText(f"{i['variants']} variante(s) de mise en page · {i['labels']} étiquettes fixes · {i['samples']} confirmation(s)" + ("" if i["variants"] or i["labels"] else "\nAucune mise en page apprise : le style n'est reconnu que par ses mots repères et son logo, jusqu'à ce que vous le réappreniez."))
+        n = i["ok"] + i["ko"]
+        self.stat_lbl.setText((f"Lectures apprises justes : {i['ok']} sur {n} ({i['ok'] * 100 // n} %)" if n else "Aucune lecture apprise contrôlée pour l'instant.") + f" · {len(i['hints'])} libellé(s) appris · zone dessinée : {'oui' if i['zone'] else 'non'}")
+        self.pos_list.clear()
+        for p in i["positions"]:
+            self.pos_list.addItem(f"libellé « {p['label'] or '(sans libellé)'} » · page {int(p['page']) + 1} · colonne {int(p['col']) + 1} · {p['votes']} confirmation(s)   [{'ce style' if p['scope'].startswith('t') else 'même émetteur'}]")
+        for h in i["hints"]:
+            self.pos_list.addItem(f"📎 libellé appris « {h['hint']} » ({h['n']})")
+        if not (i["positions"] or i["hints"]): self.pos_list.addItem("Rien d'appris pour la valeur finale : validez des documents ou enseignez une valeur.")
+
+    def relearn(self):
+        f, _ = QFileDialog.getOpenFileName(self, f"Document de référence du style « {self.name} »", "", "PDF (*.pdf)")
+        if not f: return
+        if QMessageBox.question(self, "Réapprendre la mise en page", "La mise en page apprise (variantes et étiquettes fixes) sera REMPLACÉE par celle de ce document.\nLes zones, le logo et les réglages du style ne changent pas. Continuer ?") != QMessageBox.Yes: return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            b = core.analyze_pdf(f, self.db.templates(), force_tpl_id=self.tid, known_issuers=self.db.known_issuers())
+            if not b.get("page_sig"): raise RuntimeError("Mise en page illisible dans ce document.")
+            self.db.relearn_layout(self.tid, b.get("page_hash", ""), b["page_sig"], b.get("pages_sig", ""))
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Reapprendre la mise en page"); QMessageBox.warning(self, "Style", str(e)); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+
+    def forget_layout(self):
+        if QMessageBox.question(self, "Oublier la mise en page", "Oublier toutes les variantes et étiquettes fixes apprises ?\nLe style ne sera plus reconnu que par ses mots repères et son logo, jusqu'à ce que vous le réappreniez.") != QMessageBox.Yes: return
+        self.db.forget_layout(self.tid); self.refresh()
+
+    def teach_value(self):
+        if core.fitz is None: return
+        paths, _ = QFileDialog.getOpenFileNames(self, f"Documents du style « {self.name} » dont vous donnez la valeur finale", "", "PDF (*.pdf)")
+        if not paths: return
+        dlg = TeachValueDialog(self, self.db, self.tid, paths); dlg.exec(); self.refresh()
+        if dlg.learned_n: QMessageBox.information(self, "Valeur finale", f"{dlg.learned_n} valeur(s) enseignée(s). Les prochains documents de ce style seront lus à cet emplacement.")
+
+    def forget_value(self):
+        i = self.db.style_learning(self.tid)
+        if not (i["positions"] or i["hints"] or (self.zone_cb.isChecked() and i["zone"])): QMessageBox.information(self, "Valeur finale", "Rien à oublier."); return
+        if QMessageBox.question(self, "Oublier", f"Oublier {len(i['positions'])} emplacement(s) et {len(i['hints'])} libellé(s) appris pour la valeur finale" + (" ainsi que la zone dessinée" if self.zone_cb.isChecked() and i["zone"] else "") + " ?\nLe style relira la valeur finale avec la lecture générale, puis réapprendra à partir de vos prochaines validations. (Les emplacements appris pour le même émetteur sont aussi oubliés.)") != QMessageBox.Yes: return
+        self.db.forget_learning(self.tid, True, True, self.zone_cb.isChecked()); self.zone_cb.setChecked(False); self.refresh()
+
+
 class SameStyleDialog(QDialog):
     """« Est-ce le meme style ? » avec l'apercu du document (toutes les pages) a cote du style memorise."""
 
@@ -3525,8 +3638,9 @@ class MainWindow(QMainWindow):
         b2 = QPushButton("Supprimer le style"); b2.setObjectName("danger"); b2.clicked.connect(self.delete_template)
         b3 = QPushButton("✎ Modifier le style..."); b3.setObjectName("secondary"); b3.setToolTip("Renommer, changer le rangement, ajouter / refaire des zones, mettre à jour la mise en page reconnue (double-clic sur un style)"); b3.clicked.connect(self.edit_template)
         b4 = QPushButton("🧠 Enseigner ce style avec d'autres documents..."); b4.setObjectName("secondary"); b4.setToolTip("Chaque document ajoute sa mise en page au style : il est reconnu plus sûrement ensuite"); b4.clicked.connect(self.teach_template)
+        b5 = QPushButton("🧹 Apprentissage du style..."); b5.setObjectName("secondary"); b5.setToolTip("Voir ce que le style a appris (mise en page, emplacement de la valeur finale), le lui faire oublier ou le lui réapprendre"); b5.clicked.connect(self.learning_template)
         self.tpl_list.itemDoubleClicked.connect(lambda *_: self.edit_template())
-        r.addWidget(b1); r.addWidget(b3); r.addWidget(b4); r.addWidget(b2); r.addStretch(); l.addLayout(r)
+        r.addWidget(b1); r.addWidget(b3); r.addWidget(b4); r.addWidget(b5); r.addWidget(b2); r.addStretch(); l.addLayout(r)
         return w
 
     def page_categories(self):
@@ -5085,6 +5199,11 @@ class MainWindow(QMainWindow):
         except Exception as e: log_exception("Modifier le style"); QMessageBox.warning(self, "Style", f"Ouverture impossible :\n{e}"); return
         if dlg.exec() == QDialog.Accepted: self.refresh()
 
+    def learning_template(self):
+        it = self.tpl_list.currentItem()
+        if not it: QMessageBox.information(self, "Style", "Sélectionnez un style dans la liste."); return
+        self.release_previews(); StyleLearningDialog(self, self.db, it.data(Qt.UserRole)).exec(); self.refresh()
+
     def teach_template(self):
         """Apprend un style connu avec d'autres documents (choisis, ou deja classes sous ce style)."""
         it = self.tpl_list.currentItem()
@@ -5092,6 +5211,7 @@ class MainWindow(QMainWindow):
         if core.fitz is None: return
         tid = it.data(Qt.UserRole); name = it.text().split("\n")[0]
         box = QMessageBox(self); box.setWindowTitle("Enseigner le style"); box.setText(f"Avec quels documents enseigner le style « {name} » ?\n\nChaque document ajoute sa mise en page au style (variante) et affine ses étiquettes fixes : les prochains documents du même genre seront reconnus plus sûrement, même scannés de travers.")
+        cb_rep = QCheckBox("Remplacer la mise en page apprise (oublier l'ancienne) au lieu de l'enrichir"); box.setCheckBox(cb_rep)
         b_files = box.addButton("Choisir des PDF...", QMessageBox.AcceptRole); b_cls = box.addButton("Mes documents déjà classés sous ce style", QMessageBox.AcceptRole); box.addButton("Annuler", QMessageBox.RejectRole)
         box.exec(); clicked = box.clickedButton()
         if clicked is b_files:
@@ -5104,12 +5224,12 @@ class MainWindow(QMainWindow):
         self.release_previews(); QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             def prog(v, msg): self.statusBar().showMessage(f"Apprentissage du style : {msg}", 2000); QApplication.processEvents()
-            res = self.db.teach_style(tid, paths, prog)
+            res = self.db.teach_style(tid, paths, prog, replace_layout=cb_rep.isChecked())
         except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Enseigner un style"); QMessageBox.warning(self, "Style", str(e)); return
         QApplication.restoreOverrideCursor(); core.READ_CACHE.clear(); self.refresh()
         ok = [x for x in res if not x["error"]]; bad = len(res) - len(ok)
         lines = "\n".join(f"• {x['name'][:42]} : reconnu à {x['before']:.0%} → {x['after']:.0%}" + (f"  |  date {x['date']}" if x["date"] else "") + (f"  |  valeur {x['amount']}" if x["amount"] else "") for x in ok[:12]) + (f"\n• ... et {len(ok) - 12} autre(s)" if len(ok) > 12 else "")
-        QMessageBox.information(self, "Style enseigné", f"Style « {name} » enseigné avec {len(ok)} document(s)" + (f" ({bad} illisible(s), voir le journal)" if bad else "") + ".\n\n" + lines + "\n\nLes valeurs lues par les zones du style sont indiquées : si l'une est fausse, utilisez « Modifier le style... » pour refaire la zone.")
+        QMessageBox.information(self, "Style enseigné", f"Style « {name} » enseigné avec {len(ok)} document(s)" + (f" ({bad} illisible(s), voir le journal)" if bad else "") + (" ; ancienne mise en page remplacée" if cb_rep.isChecked() else "") + (f" ; valeur finale apprise pour {sum(1 for x in ok if x.get('learned'))} document(s) déjà classé(s)" if any(x.get("learned") for x in ok) else "") + ".\n\n" + lines + "\n\nLes valeurs lues par les zones du style sont indiquées : si l'une est fausse, utilisez « Modifier le style... » pour refaire la zone.")
 
     def delete_template(self):
         it = self.tpl_list.currentItem()

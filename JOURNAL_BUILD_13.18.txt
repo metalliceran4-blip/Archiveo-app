@@ -1,4 +1,4 @@
-Journal de build 13.17 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 13.18 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -216,3 +216,7 @@ Journal de build 13.17 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 13.17 (zoom, styles connus) ===
 [OK] template_get ; interface (PySide6 simule) : pages Styles / Documents / Outils / Tableau de bord, apercu du style (avec / sans document exemple, style absent), dialogues « Rattacher » et « Style proche » avec apercu, zoom sur une zone, filtre des styles ; logique du zoom (bornes 50 %-1600 %, x2, x4) ; paliers de nettete 110 / 200 / 300 dpi sans changer les coordonnees ; 79 tests OK
 [NON EXECUTE] Qt reel (molette, clic droit, rendu), PyMuPDF reel
+
+=== 13.18 (apprendre mieux / oublier) ===
+[OK] contradiction (ancien -50 %, nouveau herite), remplacement total, oubli de la valeur finale (positions, libelles, zone optionnelle), oubli / remplacement de la mise en page, enseigner une autre valeur finale, teach_style avec remplacement + apprentissage des documents classes ; interface (PySide6 simule) : fenetre d'apprentissage du style (construite, oubli valeur finale, oubli mise en page), fenetre « enseigner la valeur finale », pages ; 85 tests OK
+[NON EXECUTE] Qt reel, PyMuPDF reel

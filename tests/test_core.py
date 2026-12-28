@@ -1090,5 +1090,120 @@ class TestApercuStyle(unittest.TestCase):
         self.assertIsNone(db.template_get(99999))
 
 
+class TestOubliDuStyle(unittest.TestCase):
+    """13.18 : mieux apprendre un style et lui faire oublier ce qu'il avait appris (autre valeur finale, autre mise en page)."""
+
+    def setUp(self):
+        for f in K.DIRS["base"].glob("archiveo.db*"):
+            f.unlink()
+        self.db = K.Database()
+        self.old_fitz = K.fitz
+        self.docs = {}
+        K.fitz = types.SimpleNamespace(open=lambda p: self.docs[str(p)])
+        K.LEARNED_ZONES, K.LEARNED_STATS = {}, {}
+        self.tid = self.db.save_template("Paie ACME", "Fiche de paie", "Paie", "acme", [dict(field="montant", label="Valeur finale", x0=0.6, y0=0.8, x1=0.9, y1=0.85, page=0)],
+                                         page_hash="h", label_sig=json.dumps([["acme", 0.1, 0.1]]), sig_samples=3, page_hashes=json.dumps(["h", "h2"]), issuer_name="ACME SAS")
+        self.sc = K.zone_scopes(self.tid, "ACME SAS", "Fiche de paie")
+
+    def tearDown(self):
+        K.fitz = self.old_fitz
+        K.LEARNED_ZONES, K.LEARNED_STATS = {}, {}
+
+    def _pdf(self, name, doc):
+        p = K.DIRS["tmp"] / name
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"%PDF")
+        self.docs[str(p)] = doc
+        return p
+
+    def _autre_bulletin(self, net):
+        """Le net est maintenant sur une autre ligne (« net paye apres impot »), l'ancien libelle porte un autre montant."""
+        return _FakeDoc([_FakePage([
+            (40, [(50, "BULLETIN"), (120, "DE"), (140, "PAIE")]),
+            (660, [(50, "NET"), (80, "A"), (95, "PAYER"), (130, "AVANT"), (170, "IMPOT"), (470, "2"), (482, "100,00")]),
+            (700, [(50, "NET"), (80, "PAYE"), (120, "APRES"), (160, "IMPOT"), (470, net.split()[0]), (482, net.split()[1])]),
+        ])])
+
+    def _appris(self, n=6):
+        a = self._pdf("o1.pdf", _bulletin("2 100,00"))
+        for _ in range(n):
+            self.db.learn_field_position("amount", {}, "2 100,00", a, self.tid, "ACME SAS", "Fiche de paie", bootstrap=True)
+        self.db.refresh_learned()
+
+    def test_contradiction_l_ancien_emplacement_perd_la_main(self):
+        self._appris(6)
+        autre = self._autre_bulletin("1 950,00")
+        lr = K.read_learned_amount(autre, self.sc)
+        self.assertEqual(lr["value"], "2 100,00")                                       # l'ancien libelle lit encore l'ancien montant : faux
+        res = self.db.learn_field_position("amount", {"learned_amount": lr}, "1 950,00", self._pdf("o2.pdf", autre), self.tid, "ACME SAS", "Fiche de paie")
+        self.assertFalse(res["ok"])
+        self.db.refresh_learned()
+        votes = sorted((v["votes"], v["label"]) for v in K.LEARNED_ZONES[self.sc[0]]["amount"])
+        self.assertEqual(votes, [(3, "net a payer avant impot"), (4, "net paye apres impot")])    # l'ancien perd la moitie, le nouveau en herite (+1)
+        self.assertEqual(K.read_learned_amount(autre, self.sc)["value"], "1 950,00")             # des la prochaine lecture, le nouvel emplacement gagne
+
+    def test_remplacer_oublie_tout_l_ancien(self):
+        self._appris(6)
+        autre = self._autre_bulletin("1 950,00")
+        self.db.learn_field_position("amount", {}, "1 950,00", self._pdf("o3.pdf", autre), self.tid, "ACME SAS", "Fiche de paie", bootstrap=True, replace=True)
+        self.db.refresh_learned()
+        vs = K.LEARNED_ZONES[self.sc[0]]["amount"]
+        self.assertEqual([(v["label"], v["votes"]) for v in vs], [("net paye apres impot", 1)])  # plus aucune trace de l'ancien libelle
+
+    def test_oublier_l_apprentissage_de_la_valeur_finale(self):
+        self._appris(4)
+        self.db.conn.execute("INSERT INTO documents(title,template_id,issuer,doc_type,amount,status,sha256,imported_at) VALUES ('p',?,?,?,?,'classé','s1','2026-12-01')", (self.tid, "ACME SAS", "Fiche de paie", "2 100,00"))
+        self.db.conn.commit()
+        self.db.record_field_feedback("amount", None, self.tid, "ACME SAS", "NET A PAYER AVANT IMPOT 2 100,00", "", "2 100,00", "import")
+        info = self.db.style_learning(self.tid)
+        self.assertEqual((info["variants"], info["labels"], info["samples"], info["zone"]), (2, 1, 3, True))
+        self.assertEqual(info["positions"][0]["votes"] * 1, max(p["votes"] for p in info["positions"]))
+        self.assertTrue(info["hints"])
+        out = self.db.forget_learning(self.tid, positions=True, hints=True, zone=False)
+        self.assertGreaterEqual(out["positions"], 1); self.assertGreaterEqual(out["hints"], 1); self.assertEqual(out["zone"], 0)
+        info = self.db.style_learning(self.tid)
+        self.assertEqual((info["positions"], info["hints"], info["zone"]), ([], [], True))        # la zone dessinee est conservee tant qu'on ne le demande pas
+        self.assertNotIn(self.sc[0], K.LEARNED_ZONES)
+        self.assertEqual(self.db.forget_learning(self.tid, positions=False, hints=False, zone=True)["zone"], 1)
+        self.assertFalse(self.db.style_learning(self.tid)["zone"])
+
+    def test_mise_en_page_oubliee_ou_remplacee(self):
+        self.db.relearn_layout(self.tid, "hNEW", json.dumps([["nouveau", 0.2, 0.2], ["logo", 0.1, 0.1]]), "[]")
+        t = self.db.template_get(self.tid)
+        self.assertEqual((t["page_hash"], json.loads(t["page_hashes"]), t["sig_samples"], len(json.loads(t["label_sig"]))), ("hNEW", ["hNEW"], 1, 2))   # remplacee, pas enrichie
+        self.db.forget_layout(self.tid)
+        t = self.db.template_get(self.tid)
+        self.assertEqual((t["page_hash"], t["page_hashes"], t["label_sig"], t["sig_samples"]), ("", "", "[]", 0))
+        self.assertEqual(len(t["zones"]), 1)                                              # les zones dessinees ne bougent pas
+
+    def test_enseigner_une_autre_valeur_finale(self):
+        self._appris(6)
+        autre = self._autre_bulletin("1 950,00")
+        res = self.db.teach_final_value(self.tid, self._pdf("o4.pdf", autre), "1 950,00", replace=True, proposed="2 100,00", text="NET PAYE APRES IMPOT 1 950,00")
+        self.assertTrue(res["learned"])
+        vs = K.LEARNED_ZONES[self.sc[0]]["amount"]
+        self.assertEqual([v["label"] for v in vs], ["net paye apres impot"])
+        self.assertEqual(K.read_learned_amount(autre, self.sc)["value"], "1 950,00")
+
+    def test_enseigner_le_style_en_remplacant_la_mise_en_page(self):
+        p = self._pdf("o5.pdf", _bulletin("2 100,00"))
+        self.db.conn.execute("INSERT INTO documents(title,template_id,issuer,doc_type,amount,stored_path,status,sha256,imported_at) VALUES ('p',?,?,?,?,?,'classé','s9','2026-12-01')", (self.tid, "ACME SAS", "Fiche de paie", "2 100,00", str(p)))
+        self.db.conn.commit()
+        def faux(path, templates, force_tpl_id=None, known_issuers=None, **kw):
+            if force_tpl_id is not None:
+                return {"page_sig": json.dumps([["neuf", 0.3, 0.3]]), "page_hash": "hX", "pages_sig": "", "date": "2026-11-30", "amount": "2 100,00", "issuer": "ACME SAS", "candidates": []}
+            return {"candidates": [{"id": self.tid, "score": 0.9}]}
+        old = K.analyze_pdf
+        K.analyze_pdf = faux
+        try:
+            res = self.db.teach_style(self.tid, [str(p)], replace_layout=True)
+        finally:
+            K.analyze_pdf = old
+        t = self.db.template_get(self.tid)
+        self.assertEqual((json.loads(t["page_hashes"]), t["sig_samples"]), (["hX"], 1))               # l'ancienne mise en page est oubliee
+        self.assertTrue(res[0]["learned"])                                                            # et la valeur finale de ce document classe est apprise
+        self.db.refresh_learned()
+        self.assertTrue(K.LEARNED_ZONES)
+
+
 if __name__ == "__main__":
     unittest.main()

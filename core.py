@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 13.17 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 13.18 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "13.17"
+APP_VERSION = "13.18"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -5802,7 +5802,19 @@ def correct_doc_field(self, doc_id, field, value, source="correction"):
         try:
             sp = self.conn.execute("SELECT stored_path, doc_type, issuer, template_id FROM documents WHERE id=?", (doc_id,)).fetchone()
             if sp and sp["stored_path"]:
-                self.learn_field_position("amount", {}, value, sp["stored_path"], sp["template_id"], sp["issuer"], sp["doc_type"], bootstrap=True)
+                a_ = {}
+                try:
+                    if fitz is not None and Path(sp["stored_path"]).exists() and LEARNED_ZONES:
+                        d_ = fitz.open(str(sp["stored_path"]))
+                        try:
+                            lr_ = read_learned_amount(d_, zone_scopes(sp["template_id"], sp["issuer"], sp["doc_type"]))
+                        finally:
+                            d_.close()
+                        if lr_ and not _same_amount(lr_["value"], value):
+                            a_ = {"learned_amount": lr_}               # la lecture apprise se trompait : contradiction
+                except Exception:
+                    log_exception("Controle de la lecture apprise")
+                self.learn_field_position("amount", a_, value, sp["stored_path"], sp["template_id"], sp["issuer"], sp["doc_type"], bootstrap=not a_)
                 self.refresh_learned()
         except Exception:
             log_exception("Apprentissage apres correction de la valeur finale")
@@ -7031,7 +7043,7 @@ def refresh_learned(self):
 
 
 @_ext
-def _vote_position(self, scope, field, hit):
+def _vote_position(self, scope, field, hit, weight=1):
     x0, y0, x1, y1 = hit["rect"]
     pad_x, pad_y = 0.006, 0.002
     box = (max(0.0, x0 - pad_x), max(0.0, y0 - pad_y), min(1.0, x1 + pad_x), min(1.0, y1 + pad_y))
@@ -7042,13 +7054,13 @@ def _vote_position(self, scope, field, hit):
         if same_label or (close and not (r["label"] and hit["label"])):
             w = r["votes"]
             newbox = tuple((o * w + n) / (w + 1) for o, n in zip((r["x0"], r["y0"], r["x1"], r["y1"]), box)) if close else box
-            self.conn.execute("UPDATE zone_votes SET x0=?, y0=?, x1=?, y1=?, label=?, col=?, votes=votes+1, updated=? WHERE id=?", (*newbox, hit["label"] or r["label"], hit["col"], now, r["id"]))
+            self.conn.execute("UPDATE zone_votes SET x0=?, y0=?, x1=?, y1=?, label=?, col=?, votes=votes+?, updated=? WHERE id=?", (*newbox, hit["label"] or r["label"], hit["col"], weight, now, r["id"]))
             return
-    self.conn.execute("INSERT INTO zone_votes(scope, field, page, x0, y0, x1, y1, label, col, votes, updated) VALUES (?,?,?,?,?,?,?,?,?,1,?)", (scope, field, hit["page"], *box, hit["label"], hit["col"], now))
+    self.conn.execute("INSERT INTO zone_votes(scope, field, page, x0, y0, x1, y1, label, col, votes, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (scope, field, hit["page"], *box, hit["label"], hit["col"], weight, now))
 
 
 @_ext
-def learn_field_position(self, field, a, value, doc_path, template_id=None, issuer="", doc_type="", bootstrap=False):
+def learn_field_position(self, field, a, value, doc_path, template_id=None, issuer="", doc_type="", bootstrap=False, replace=False):
     """Apprend OU se trouve la valeur finale validee (ou corrigee) dans le PDF : libelle, colonne et zone, par style et par emetteur. Retourne {'learned','ok'}.
     Hors amorcage, compare aussi la lecture apprise de l'analyse a la valeur finale : succes / echec comptent pour la confiance (et un echec retire une confirmation)."""
     out = {"learned": False, "ok": None}
@@ -7058,6 +7070,10 @@ def learn_field_position(self, field, a, value, doc_path, template_id=None, issu
     scopes = zone_scopes(template_id or (a or {}).get("template_id"), issuer or (a or {}).get("issuer"), doc_type or (a or {}).get("doc_type"))
     lr = (a or {}).get("learned_amount") if not bootstrap else None
     now = datetime.now().isoformat(timespec="seconds")
+    weight = 1
+    if replace:                                    # « oublie ce que tu avais appris » : tous les anciens emplacements de ces portees disparaissent
+        for sc in scopes:
+            self.conn.execute("DELETE FROM zone_votes WHERE scope=? AND field=?", (sc, field)); self.conn.execute("DELETE FROM zone_stats WHERE scope=? AND field=?", (sc, field))
     if lr:
         ok = _same_amount(lr["value"], value)
         out["ok"] = ok
@@ -7066,9 +7082,12 @@ def learn_field_position(self, field, a, value, doc_path, template_id=None, issu
             self.conn.execute("UPDATE zone_stats SET ok=ok+1, streak=streak+1, last=? WHERE scope=? AND field=?", (now, lr["scope"], field))
         else:
             self.conn.execute("UPDATE zone_stats SET ko=ko+1, streak=0, last=? WHERE scope=? AND field=?", (now, lr["scope"], field))
-            if lr.get("vote_id"):
-                self.conn.execute("UPDATE zone_votes SET votes=votes-1 WHERE id=?", (lr["vote_id"],))
+            if lr.get("vote_id"):                  # contradiction : l'ancien emplacement perd la moitie de ses confirmations, le nouveau en herite (il prend la main tout de suite)
+                r_ = self.conn.execute("SELECT votes FROM zone_votes WHERE id=?", (lr["vote_id"],)).fetchone()
+                lost = max(1, (r_["votes"] if r_ else 1) // 2)
+                self.conn.execute("UPDATE zone_votes SET votes=votes-? WHERE id=?", (lost, lr["vote_id"]))
                 self.conn.execute("DELETE FROM zone_votes WHERE id=? AND votes<=0", (lr["vote_id"],))
+                weight = 1 + (lost if r_ and r_["votes"] > 1 else 0)
     try:
         d = fitz.open(str(doc_path))
         try:
@@ -7079,7 +7098,7 @@ def learn_field_position(self, field, a, value, doc_path, template_id=None, issu
         log_exception("Recherche de la valeur finale dans le PDF"); hits = []
     if hits and scopes:
         for sc in scopes:
-            self._vote_position(sc, field, hits[0])
+            self._vote_position(sc, field, hits[0], weight)
         out["learned"] = True
         if not bootstrap:
             log(f"Emplacement appris : {field}={value} page {hits[0]['page'] + 1}, libelle « {hits[0]['label']} », colonne {hits[0]['col']} ({', '.join(scopes)})")
@@ -7354,20 +7373,26 @@ def _style_score(res, tid):
 
 
 @_ext
-def teach_style(self, tid, paths, progress=None):
+def teach_style(self, tid, paths, progress=None, replace_layout=False):
     """Apprend un style connu avec des documents de ce style : chaque document ajoute sa mise en page comme variante et affine les etiquettes fixes du style.
     Retourne pour chaque document : reconnaissance avant -> apres, valeurs lues par les zones du style (date, valeur finale, emetteur) ou l'erreur."""
     out = []
     for k, p in enumerate(paths):
-        item = {"path": str(p), "name": Path(p).name, "before": 0.0, "after": 0.0, "date": "", "amount": "", "issuer": "", "error": ""}
+        item = {"path": str(p), "name": Path(p).name, "before": 0.0, "after": 0.0, "date": "", "amount": "", "issuer": "", "error": "", "learned": False}
         try:
             a0 = analyze_pdf(p, self.templates(), known_issuers=self.known_issuers())
             item["before"] = _style_score(a0, tid)
             b = analyze_pdf(p, self.templates(), force_tpl_id=tid, known_issuers=self.known_issuers())
-            if b.get("page_sig"):
-                self.reinforce_template(tid, b.get("page_hash", ""), b["page_sig"])
-            if b.get("pages_sig"):
-                self.reinforce_pages(tid, b["pages_sig"])
+            if replace_layout and k == 0 and b.get("page_sig"):
+                self.relearn_layout(tid, b.get("page_hash", ""), b["page_sig"], b.get("pages_sig", ""))       # le premier document REMPLACE la mise en page apprise
+            else:
+                if b.get("page_sig"):
+                    self.reinforce_template(tid, b.get("page_hash", ""), b["page_sig"])
+                if b.get("pages_sig"):
+                    self.reinforce_pages(tid, b["pages_sig"])
+            row = self.conn.execute("SELECT amount, issuer, doc_type FROM documents WHERE stored_path=? AND template_id=? AND COALESCE(amount,'')<>''", (str(p), tid)).fetchone()
+            if row:                                                                                           # document deja classe : sa valeur finale est connue -> on apprend OU elle est
+                item["learned"] = bool(self.learn_field_position("amount", {}, row["amount"], p, tid, row["issuer"], row["doc_type"], bootstrap=True)["learned"])
             item.update(date=b.get("date") or "", amount=b.get("amount") or "", issuer=b.get("issuer") or "")
             READ_CACHE.pop(str(p), None)
             a1 = analyze_pdf(p, self.templates(), known_issuers=self.known_issuers())
@@ -7390,3 +7415,106 @@ def template_get(self, tid):
     d = dict(t)
     d["zones"] = [dict(z) for z in self.conn.execute("SELECT * FROM zones WHERE template_id=?", (tid,))]
     return d
+
+
+# ================================================================== 13.18 : MIEUX APPRENDRE UN STYLE, ET LUI FAIRE OUBLIER CE QU'IL AVAIT APPRIS
+def _style_scopes(conn, tid):
+    """Portees d'apprentissage d'un style : le style (t12) et les « emetteur + type » de ses documents / de son emetteur impose."""
+    t = conn.execute("SELECT issuer_name, doc_type FROM templates WHERE id=?", (tid,)).fetchone()
+    out = [f"t{int(tid)}"]
+    pairs = {(r["issuer"], r["doc_type"]) for r in conn.execute("SELECT DISTINCT issuer, doc_type FROM documents WHERE template_id=? AND COALESCE(issuer,'')<>''", (tid,))}
+    if t and t["issuer_name"]:
+        pairs.add((t["issuer_name"], t["doc_type"] or ""))
+    for iss, dt in sorted(pairs):
+        for sc in zone_scopes(None, iss, dt):
+            if sc not in out:
+                out.append(sc)
+    return out
+
+
+@_ext
+def style_learning(self, tid):
+    """Ce que le style a appris : mise en page, emplacements de la valeur finale (et leur fiabilite), libelles, zone dessinee."""
+    t = self.conn.execute("SELECT page_hashes, label_sig, sig_samples FROM templates WHERE id=?", (tid,)).fetchone()
+    if not t:
+        return None
+    try:
+        variants = len(json.loads(t["page_hashes"] or "[]"))
+    except Exception:
+        variants = 0
+    try:
+        labels = len(json.loads(t["label_sig"] or "[]"))
+    except Exception:
+        labels = 0
+    scopes = _style_scopes(self.conn, tid)
+    q = ",".join("?" * len(scopes))
+    positions = [dict(r) for r in self.conn.execute(f"SELECT id, scope, label, page, col, votes FROM zone_votes WHERE field='amount' AND scope IN ({q}) ORDER BY votes DESC", scopes)]
+    st = self.conn.execute(f"SELECT COALESCE(SUM(ok),0) ok, COALESCE(SUM(ko),0) ko FROM zone_stats WHERE field='amount' AND scope IN ({q})", scopes).fetchone()
+    keys = [str(tid)] + [fold(i) for i in {r["issuer"] for r in self.conn.execute("SELECT DISTINCT issuer FROM documents WHERE template_id=?", (tid,)) if r["issuer"]}]
+    hints = [dict(r) for r in self.conn.execute("SELECT scope, key, hint, n FROM field_hints WHERE field='amount' AND key IN (%s) ORDER BY n DESC" % ",".join("?" * len(keys)), keys)]
+    zone = self.conn.execute("SELECT 1 FROM zones WHERE template_id=? AND field='montant'", (tid,)).fetchone() is not None
+    return {"variants": variants, "labels": labels, "samples": int(t["sig_samples"] or 0), "positions": positions, "ok": st["ok"], "ko": st["ko"], "hints": hints, "zone": zone, "scopes": scopes}
+
+
+@_ext
+def forget_learning(self, tid, positions=True, hints=True, zone=False):
+    """Fait oublier au style ce qu'il avait appris pour la valeur finale : emplacements (style et emetteur), libelles appris / ecartes, et si demande la zone dessinee."""
+    global HINTS, ANTI
+    out = {"positions": 0, "hints": 0, "zone": 0}
+    scopes = _style_scopes(self.conn, tid)
+    if positions:
+        for sc in scopes:
+            out["positions"] += self.conn.execute("DELETE FROM zone_votes WHERE scope=? AND field='amount'", (sc,)).rowcount
+            self.conn.execute("DELETE FROM zone_stats WHERE scope=? AND field='amount'", (sc,))
+    if hints:
+        keys = [str(tid)] + [fold(i) for i in {r["issuer"] for r in self.conn.execute("SELECT DISTINCT issuer FROM documents WHERE template_id=?", (tid,)) if r["issuer"]}]
+        for k in keys:
+            for tb in ("field_hints", "field_antihints"):
+                out["hints"] += self.conn.execute(f"DELETE FROM {tb} WHERE field='amount' AND key=?", (k,)).rowcount
+    if zone:
+        out["zone"] = self.conn.execute("DELETE FROM zones WHERE template_id=? AND field='montant'", (tid,)).rowcount
+    self.conn.commit()
+    self.refresh_learned()
+    HINTS = self.all_hints(); ANTI = self.all_hints(anti=True)
+    self.log_action("apprentissage", None, f"Style #{tid} : valeur finale oubliee {out}")
+    log(f"Style #{tid} : apprentissage de la valeur finale oublie {out}")
+    return out
+
+
+@_ext
+def forget_layout(self, tid):
+    """Fait oublier la mise en page reconnue (le style n'est plus reconnu que par ses mots reperes / son logo tant qu'on ne le reapprend pas)."""
+    self.conn.execute("UPDATE templates SET page_hash='', page_hashes='', label_sig='[]', sig_samples=0, pages_sig='' WHERE id=?", (tid,))
+    self.conn.commit()
+    log(f"Style #{tid} : mise en page oubliee")
+
+
+@_ext
+def relearn_layout(self, tid, doc_hash, doc_sig_json, pages_sig=""):
+    """Reapprend la mise en page a partir d'UN document : l'ancienne est remplacee (et non enrichie) ; les confirmations repartent a 1."""
+    self.conn.execute("UPDATE templates SET page_hash=?, page_hashes=?, label_sig=?, sig_samples=1, pages_sig=? WHERE id=?",
+                      (doc_hash or "", json.dumps([doc_hash]) if doc_hash else "", doc_sig_json or "[]", pages_sig or "", tid))
+    self.conn.commit()
+    log(f"Style #{tid} : mise en page reapprise (remplacement)")
+
+
+@_ext
+def teach_final_value(self, tid, path, value, replace=False, proposed="", text=""):
+    """Enseigne a un style la valeur finale d'un document : memorise ou elle se trouve (libelle, colonne, zone) et le libelle ; replace=True oublie d'abord l'ancien apprentissage."""
+    t = self.template_get(tid)
+    if not t:
+        return {"learned": False}
+    if replace:
+        self.forget_learning(tid, positions=True, hints=True, zone=False)
+    issuer, dtype = t.get("issuer_name") or "", t.get("doc_type") or ""
+    if not issuer:
+        r = self.conn.execute("SELECT issuer FROM documents WHERE template_id=? AND COALESCE(issuer,'')<>'' ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
+        issuer = r["issuer"] if r else ""
+    res = self.learn_field_position("amount", {}, value, path, tid, issuer, dtype, bootstrap=True)
+    if text:
+        try:
+            self.record_field_feedback("amount", None, tid, issuer, text, proposed, value, "enseignement")
+        except Exception:
+            log_exception("Libelle de la valeur enseignee")
+    self.refresh_learned()
+    return res

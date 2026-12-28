@@ -1,11 +1,18 @@
-# Archiveo 13.17
+# Archiveo 13.18
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.17.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_13.18.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 13.18 (28/12/2026) : mieux apprendre un style, et lui faire oublier ce qu'il avait appris
+- **🧹 Apprentissage du style...** (page Styles) : montre ce que le style a appris — variantes de mise en page, étiquettes fixes, confirmations ; emplacements de la valeur finale (libellé, page, colonne, nombre de confirmations, fiabilité), libellés appris, zone dessinée — et permet de **l'oublier ou de le réapprendre**.
+- **Autre valeur finale** : « 🧠 Enseigner une autre valeur finale... » ouvre le PDF, propose les valeurs lues (ou votre saisie) et mémorise où est la bonne ; la première fois, la case « Remplacer ce que le style avait appris » **oublie l'ancien emplacement et les anciens libellés** (la zone dessinée n'est oubliée que si vous cochez l'option). « Oublier ce que le style a appris pour la valeur finale » remet à zéro (les emplacements du même émetteur aussi).
+- **Corrections qui font oublier** : quand la lecture apprise se trompait (à l'import comme en corrigeant un document classé), l'ancien emplacement perd **la moitié** de ses confirmations et le nouveau en **hérite** : il prend la main immédiatement, sans attendre d'avoir été confirmé autant de fois.
+- **Mise en page** : « Réapprendre depuis un document (remplace l'ancienne) » ou « Oublier la mise en page » ; « Enseigner ce style » propose maintenant la case **Remplacer la mise en page apprise** (le premier document remplace, les suivants affinent) et apprend aussi la valeur finale des documents déjà classés.
+- Tests : 85.
 
 ## Version 13.17 (27/12/2026) : zoom dans l'éditeur de zones, styles connus plus lisibles
 - **Zoom dans l'éditeur de zones** (création, modification d'un style, assistant de style, correction d'un champ) : boutons **🔍 −**, **🔍 +**, **Ajuster**, **×2**, **×4** avec le pourcentage ; **molette** = zoom sous le curseur ; **clic droit ou molette enfoncée** = déplacer la page ; clic gauche = dessiner. L'image est **re-rendue plus nette** en zoomant (110, puis 200, puis 300 dpi) sans changer les coordonnées des zones. **🎯 Zoomer sur la zone sélectionnée** (ou double-clic dans la liste) cadre la zone, change de page si besoin, et l'épaissit sur la page.
