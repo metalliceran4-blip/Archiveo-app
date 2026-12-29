@@ -25,6 +25,7 @@ def _schema(self):
     c.execute("CREATE TABLE IF NOT EXISTS auto_review (doc_id INTEGER PRIMARY KEY, ts TEXT, reviewed INTEGER DEFAULT 0, sample INTEGER DEFAULT 0, note TEXT DEFAULT '')")
     c.execute("CREATE TABLE IF NOT EXISTS template_history (id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER, ts TEXT, reason TEXT, state_hash TEXT, state_json TEXT)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_thist ON template_history(template_id, id)")
+    c.execute("CREATE TABLE IF NOT EXISTS type_alias (alias TEXT PRIMARY KEY, canonical TEXT)")
     try:
         c.execute("ALTER TABLE documents ADD COLUMN stored_sha TEXT")
     except Exception:
@@ -841,3 +842,68 @@ def sort_documents(rows, sorts, tmap=None, smap=None):
 def sort_label(sorts, names):
     """« Date ▼ · Émetteur ▲ » pour le rappel affiché au-dessus de la liste."""
     return " · ".join(f"{names[c]} {'▲' if asc else '▼'}" for c, asc in sorts or [])
+
+
+# ================================================================== 8. REGROUPER DES TYPES DE DOCUMENTS
+@_ext
+def doc_type_counts(self):
+    return [(r[0], r[1]) for r in self.conn.execute("SELECT doc_type, COUNT(*) FROM documents WHERE COALESCE(doc_type,'')<>'' GROUP BY doc_type ORDER BY doc_type COLLATE NOCASE")]
+
+
+@_ext
+def suggest_type_merges(self):
+    """Types « Fiche de paie BUREAU 2000 SYSTEMS » = un autre type existant (« Fiche de paie ») + le nom de l'emetteur de ces documents. [{'alias','canonical','docs','remainder'}]
+    Les vrais sous-types (« Contrat PEL ») ne sont pas proposes : ce qui suit le type n'est pas un emetteur."""
+    counts = dict(self.doc_type_counts())
+    issuers = {}
+    for r in self.conn.execute("SELECT doc_type, issuer FROM documents WHERE COALESCE(issuer,'')<>'' GROUP BY doc_type, issuer"):
+        issuers.setdefault(r[0], set()).add(fold(r[1]))
+    for r in self.conn.execute("SELECT doc_type, issuer_name FROM templates WHERE COALESCE(issuer_name,'')<>''"):
+        issuers.setdefault(r[0], set()).add(fold(r[1]))
+    out = []
+    for t, n in counts.items():
+        ft, best = fold(t), None
+        for s in counts:
+            fs = fold(s)
+            if s == t or not ft.startswith(fs + " "):
+                continue
+            rem = ft[len(fs) + 1:]
+            if any(len(i) >= 3 and (rem == i or rem in i or i in rem) for i in issuers.get(t, ())) and (best is None or len(fs) > len(fold(best[0]))):
+                best = (s, rem)
+        if best:
+            out.append({"alias": t, "canonical": best[0], "docs": n, "remainder": best[1]})
+    return sorted(out, key=lambda x: (-x["docs"], x["alias"]))
+
+
+@_ext
+def canon_type(self, t):
+    """Type de document apres regroupement (un type regroupe reste regroupe aux imports suivants)."""
+    if not t:
+        return t
+    r = self.conn.execute("SELECT canonical FROM type_alias WHERE alias=?", (fold(t),)).fetchone()
+    return r[0] if r else t
+
+
+@_ext
+def merge_doc_types(self, mapping):
+    """Regroupe des types : {ancien: nouveau}. Met a jour documents, styles et emplacements appris par emetteur + type, et memorise l'equivalence pour les imports suivants. Instantane de la base avant."""
+    mapping = {a: b for a, b in (mapping or {}).items() if a and b and a != b}
+    if not mapping:
+        return {"documents": 0, "styles": 0, "scopes": 0}
+    self.snapshot("avant regroupement de types de documents")
+    done = {"documents": 0, "styles": 0, "scopes": 0}
+    for alias, canon in mapping.items():
+        isss = {r[0] for r in self.conn.execute("SELECT DISTINCT issuer FROM documents WHERE doc_type=? AND COALESCE(issuer,'')<>''", (alias,))}
+        isss |= {r[0] for r in self.conn.execute("SELECT DISTINCT issuer_name FROM templates WHERE doc_type=? AND COALESCE(issuer_name,'')<>''", (alias,))}
+        for iss in isss:
+            old, new = core.zone_scopes(None, iss, alias)[0], core.zone_scopes(None, iss, canon)[0]
+            if old != new:
+                done["scopes"] += self.conn.execute("UPDATE zone_votes SET scope=? WHERE scope=?", (new, old)).rowcount
+                self.conn.execute("UPDATE OR IGNORE zone_stats SET scope=? WHERE scope=?", (new, old)); self.conn.execute("DELETE FROM zone_stats WHERE scope=?", (old,))
+        done["documents"] += self.conn.execute("UPDATE documents SET doc_type=? WHERE doc_type=?", (canon, alias)).rowcount
+        done["styles"] += self.conn.execute("UPDATE templates SET doc_type=? WHERE doc_type=?", (canon, alias)).rowcount
+        self.conn.execute("INSERT OR REPLACE INTO type_alias(alias, canonical) VALUES (?,?)", (fold(alias), canon))
+    self.conn.commit()
+    self.refresh_learned()
+    self.log_action("types", None, f"Types regroupés : {mapping} -> {done}")
+    return done

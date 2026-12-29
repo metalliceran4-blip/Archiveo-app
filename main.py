@@ -3661,6 +3661,7 @@ class MainWindow(QMainWindow):
         self.f_cat, self.f_type, self.f_year, self.f_month = QComboBox(), QComboBox(), QComboBox(), QComboBox()
         f.addWidget(self.doc_search, 3)
         for c in (self.f_cat, self.f_type, self.f_year, self.f_month): f.addWidget(c, 1)
+        b_mt = QPushButton("🗂"); b_mt.setObjectName("secondary"); b_mt.setFixedWidth(42); b_mt.setToolTip("Regrouper des types de documents (ex. « Fiche de paie » et « Fiche de paie BUREAU 2000 SYSTEMS »)"); b_mt.clicked.connect(self.merge_types_ui); f.addWidget(b_mt)
         self.filters_btn = QPushButton("Filtres ▾"); self.filters_btn.setObjectName("secondary"); self.filters_btn.setCheckable(True); self.filters_btn.toggled.connect(lambda v: self.more_filters.setVisible(bool(v))); f.addWidget(self.filters_btn)
         l.addLayout(f)
         f2 = QHBoxLayout(); self.f_tag, self.f_subject, self.f_keep, self.f_view = QComboBox(), QComboBox(), QComboBox(), QComboBox()
@@ -3685,7 +3686,7 @@ class MainWindow(QMainWindow):
         bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
         for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Changer de style...", self.apply_style_selected),
                           ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending),
-                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review)):
+                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui)):
             menu.addAction(lab_, fn_)
         for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
                                                           ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect))),
@@ -4903,7 +4904,7 @@ class MainWindow(QMainWindow):
         self.integ_cb = QCheckBox("Vérifier la présence des fichiers de l'archive une fois par mois (rapide)"); self.integ_cb.setChecked(str(self.settings.value("integrity_auto", "true")).lower() == "true")
         self.integ_cb.toggled.connect(lambda v: self.settings.setValue("integrity_auto", "true" if v else "false")); v14.addWidget(self.integ_cb)
         rb = QHBoxLayout()
-        for txt_, fn_ in (("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui)):
+        for txt_, fn_ in (("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui), ("🗂 Regrouper des types de documents...", self.merge_types_ui)):
             b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setMinimumHeight(34); b_.clicked.connect(fn_); rb.addWidget(b_)
         rb.addStretch(); v14.addLayout(rb); l.addWidget(c14)
         c5 = card(); v5 = QVBoxLayout(c5); v5.addWidget(label("Rangement des fichiers : par année (paie : par destinataire)", "h2"))
@@ -5604,6 +5605,10 @@ class MainWindow(QMainWindow):
         last = self.db.meta_get("integrity_last"); pb = self.db.meta_get("integrity_problems", "0")
         self.v14_integ.setText("Intégrité de l'archive : " + (f"dernier contrôle le {fr_date(last[:10])}" + (f" · ⚠ {pb} problème(s)" if str(pb) not in ("", "0") else " · ✔ aucun problème") if last else "jamais contrôlée"))
 
+    def merge_types_ui(self):
+        self.release_previews(); d = ui14.TypeMergeDialog(self, self.db)
+        if d.exec() == QDialog.Accepted and d.result: self.refresh()
+
     def open_auto_review(self):
         self.release_previews(); ui14.AutoReviewDialog(self, self.db, open_path, self.auto_reopen).exec(); self.refresh()
 
@@ -5796,6 +5801,8 @@ class MainWindow(QMainWindow):
     def commit_document(self, a, vals, dlg=None, auto=False):
         """Classe un document valide (formulaire, tableau ou classement automatique) : insertion, regles, champs, apprentissage, confiance du style. Retourne 1 si le style a ete renforce."""
         reinforced = 0
+        try: vals = dict(vals, doc_type=self.db.canon_type(vals.get("doc_type")))
+        except Exception: log_exception("Type regroupe")
         post = self.db.rules_values(vals, a); self.db.insert_document(a, vals, "classé")
         try:
             did = getattr(self.db, "last_id", None)
@@ -5869,6 +5876,8 @@ class MainWindow(QMainWindow):
                 except Exception: log_exception("Re-analyse")
             if a["status"] == "known": known += 1
             a = self.resolve_style(a, i, len(valid))
+            try: a["doc_type"] = self.db.canon_type(a.get("doc_type"))                           # type déjà regroupé par l'utilisateur
+            except Exception: log_exception("Type regroupe")
             if a.get("defer"):
                 try: self.db.insert_document(a, self.pending_values(a), "en attente"); later += 1
                 except Exception: log_exception("Mise en attente"); skipped += 1

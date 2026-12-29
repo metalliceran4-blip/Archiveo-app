@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.4 (29/12/2026)
+- Regrouper des types de documents (bouton 🗂 à côté du filtre « Tous les types », menu « Plus d'actions », Outils) : « Fiche de paie BUREAU 2000 SYSTEMS » → « Fiche de paie » est proposé d'avance (type + nom de l'émetteur) ; choix libre pour tous les autres types. Documents, styles et emplacements appris suivent ; le regroupement est mémorisé pour les imports suivants ; copie de la base avant.
 ## 14.3 (29/12/2026)
 - Liste des documents : tri par clic sur l'en-tête de n'importe quelle colonne (date et valeur : plus récent / plus grand d'abord ; re-clic : sens inverse ; Ctrl+clic : critères secondaires, 3 au plus). Tri sans accents ni majuscules, valeurs triées en nombres, cases vides toujours en fin de liste. Le tri est mémorisé, rappelé au-dessus de la liste (« Tri : Date ▼ · Émetteur ▲ ») et supprimable (clic droit sur l'en-tête). Le document sélectionné reste sélectionné.
 ## 14.2 (29/12/2026)

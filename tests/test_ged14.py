@@ -317,6 +317,28 @@ class TestTri(unittest.TestCase):
         self.assertEqual(ged14.sort_label([(6, False), (3, True)], ["Titre", "Rangement", "Type", "Émetteur", "N°", "Valeur", "Date du document"]), "Date du document ▼ · Émetteur ▲")
 
 
+class TestTypes(unittest.TestCase):
+    def test_regrouper_les_deux_fiches_de_paie(self):
+        db = fresh()
+        tid = db.save_template("Paie B2000", "Fiche de paie BUREAU 2000 SYSTEMS", "Paie", "b2000", [], issuer_name="BUREAU 2000 SYSTEMS")
+        for i in range(3): doc(db, f"a{i}", "Bureau 2000", "Fiche de paie", f"2014-0{i + 1}-28", "1 380,68")
+        for i in range(2): doc(db, f"b{i}", "BUREAU 2000 SYSTEMS", "Fiche de paie BUREAU 2000 SYSTEMS", f"2017-0{i + 1}-28", "1 564,78", tid)
+        doc(db, "c", "Banque", "Contrat", "2020-01-01", ""); doc(db, "d", "Banque", "Contrat PEL", "2020-01-01", "")
+        doc(db, "e", "Ymsoft", "Contrat", "2020-01-01", ""); doc(db, "f", "Ymsoft", "Contrat Ymsoft", "2020-01-01", "")
+        db.conn.execute("INSERT INTO zone_votes(scope,field,page,x0,y0,x1,y1,label,col,votes) VALUES (?,?,?,?,?,?,?,?,?,?)", ("i:bureau 2000 systems|fiche de paie bureau", "amount", 0, .6, .8, .9, .85, "net a payer", 0, 7)); db.conn.commit()
+        sug = {s["alias"]: s["canonical"] for s in db.suggest_type_merges()}
+        self.assertEqual(sug, {"Fiche de paie BUREAU 2000 SYSTEMS": "Fiche de paie", "Contrat Ymsoft": "Contrat"})          # « Contrat PEL » est un vrai sous-type : non propose
+        res = db.merge_doc_types({"Fiche de paie BUREAU 2000 SYSTEMS": "Fiche de paie"})
+        self.assertEqual((res["documents"], res["styles"], res["scopes"]), (2, 1, 1))
+        self.assertEqual(dict(db.doc_type_counts())["Fiche de paie"], 5)
+        self.assertNotIn("Fiche de paie BUREAU 2000 SYSTEMS", dict(db.doc_type_counts()))
+        self.assertEqual(db.template_get(tid)["doc_type"], "Fiche de paie")
+        self.assertEqual(db.conn.execute("SELECT votes FROM zone_votes WHERE scope='i:bureau 2000 systems|fiche de paie'").fetchone()[0], 7)       # l'apprentissage suit le nouveau type
+        self.assertEqual(db.canon_type("fiche de paie bureau 2000 systems"), "Fiche de paie")                    # imports suivants : meme regroupement, casse ignoree
+        self.assertEqual(db.canon_type("Facture"), "Facture")
+        self.assertEqual(db.merge_doc_types({"Facture": "Facture", "": "x"}), {"documents": 0, "styles": 0, "scopes": 0})
+
+
 def core_amount(s):
     return K.amount_from_text(s)
 

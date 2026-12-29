@@ -5,7 +5,7 @@ import csv
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -295,3 +295,41 @@ class BatchValidateDialog(QDialog):
             if self.t.item(i, 0).checkState() == Qt.Checked: self.result_rows.append({"a": d["a"], "vals": self.row_vals(i)})
         if not self.result_rows and QMessageBox.question(self, "Valider en tableau", "Aucune ligne cochée : mettre tous ces documents en attente ?") != QMessageBox.Yes: return
         super().accept()
+
+
+# ---------------------------------------------------------------- regrouper des types de documents
+class TypeMergeDialog(QDialog):
+    """Liste tous les types de documents ; pour chacun on choisit dans quel autre type le regrouper. Les regroupements évidents (type + nom de l'émetteur) sont déjà préparés."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent); self.db, self.result = db, None
+        self.setWindowTitle("Regrouper des types de documents"); fit(self, 900, 640, 720, 460)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Choisissez, pour chaque type à regrouper, le type qui doit le remplacer (colonne de droite). Les lignes surlignées sont des regroupements proposés : le type est un autre type suivi du nom de l'émetteur (ex. « Fiche de paie BUREAU 2000 SYSTEMS »). Les documents, les styles et ce que le logiciel a appris suivent ; les imports suivants utiliseront directement le type regroupé. Une copie de la base est faite avant.", "muted"))
+        self.types = db.doc_type_counts(); sug = {s["alias"]: s["canonical"] for s in db.suggest_type_merges()}
+        self.t = table(["Type actuel", "Documents", "Regrouper dans"], [380, 90, 340]); self.combos = {}
+        for name, n in self.types:
+            i = add_row(self.t, [name, n, ""], name)
+            cb = QComboBox(); cb.addItem("(ne pas regrouper)", None)
+            for other, _ in self.types:
+                if other != name: cb.addItem(other, other)
+            if name in sug and cb.findData(sug[name]) >= 0:
+                cb.setCurrentIndex(cb.findData(sug[name]))
+                for j in range(2): self.t.item(i, j).setBackground(QColor("#fff3cd"))
+            self.t.setCellWidget(i, 2, cb); self.combos[name] = cb
+        lay.addWidget(self.t, 1)
+        r = QHBoxLayout(); b1 = QPushButton("✔ Regrouper"); b1.clicked.connect(self.apply); b2 = QPushButton("Fermer"); b2.setObjectName("secondary"); b2.clicked.connect(self.reject)
+        r.addWidget(b1); r.addWidget(b2); r.addStretch(); lay.addLayout(r)
+
+    def mapping(self):
+        return {name: cb.currentData() for name, cb in self.combos.items() if cb.currentData()}
+
+    def apply(self):
+        mp = self.mapping(); cnt = dict(self.types)
+        if not mp: QMessageBox.information(self, "Regrouper", "Aucun regroupement choisi."); return
+        txt = "\n".join(f"•  {a}  ({cnt.get(a, 0)})  →  {b}" for a, b in mp.items())
+        if QMessageBox.question(self, "Regrouper", f"Appliquer ces regroupements ?\n\n{txt}\n\nUne copie de la base est faite avant.") != QMessageBox.Yes: return
+        try: self.result = self.db.merge_doc_types(mp)
+        except Exception as e: log_exception("Regroupement de types"); QMessageBox.warning(self, "Regrouper", f"Regroupement impossible :\n{e}"); return
+        QMessageBox.information(self, "Regrouper", f"{self.result['documents']} document(s) et {self.result['styles']} style(s) regroupés.")
+        self.accept()
