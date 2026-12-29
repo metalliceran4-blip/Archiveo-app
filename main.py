@@ -4159,6 +4159,8 @@ class MainWindow(QMainWindow):
         except Exception: log_exception("Cartes du tableau de bord")
         try: self.refresh_upcoming()
         except Exception: log_exception("Echeances du tableau de bord")
+        try: self.fill_import_page(s)
+        except Exception: log_exception("Page Importer")
         self.recent.clear()
         for r in s["recent"]:
             it = QListWidgetItem(f"📄 {r['title']}   -   importé le {r['imported_at'][:16].replace('T', ' ')}"); it.setData(Qt.UserRole, r["stored_path"]); self.recent.addItem(it)
@@ -6053,6 +6055,73 @@ class MainWindow(QMainWindow):
     def clear_only_ids(self):
         self._only_ids = []; self.ids_banner.setVisible(False); self.refresh_docs()
 
+    def page_import(self):
+        """Page « Importer » : toutes les façons d'ajouter des documents, le dossier surveillé et les derniers documents arrivés."""
+        page = QWidget(); page.setObjectName("page")
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(page); sc.setFrameShape(QFrame.NoFrame)
+        g = QVBoxLayout(page); g.setContentsMargins(18, 14, 18, 18)
+        g.addWidget(label("Importer", "h1"))
+        g.addWidget(label("Ajoutez des documents : Archiveo les lit, reconnaît leur style et vous demande de valider (ou les classe seul quand le style est sûr). Une confirmation détaillée s'affiche à la fin de chaque import.", "muted"))
+        entries = (("📄", "Des PDF", "Choisir un ou plusieurs fichiers PDF.", self.import_files), ("📁", "Un dossier", "Importer tous les PDF d'un dossier, sous-dossiers compris.", self.import_folder),
+                   ("✨", "En lot, avec retouche", "Retoucher les scans qui en ont besoin (original conservé si la lecture n'est pas meilleure), puis les importer.", self.import_retouch),
+                   ("🖨", "Depuis le scanner", "Numériser avec l'imprimante multifonction.", self.scan_device), ("📱", "Depuis mon téléphone", "Photographier un document avec le téléphone.", self.phone_capture),
+                   ("✉", "Un e-mail", "Importer un e-mail et ses pièces jointes.", self.email_dialog))
+        for start in range(0, len(entries), 3):
+            row = QHBoxLayout()
+            for ic, t, d, fn in entries[start:start + 3]:
+                c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(f"{ic}  {t}", "h2")); v_.addWidget(label(d, "muted")); v_.addStretch()
+                b_ = QPushButton("Choisir..."); b_.clicked.connect(lambda _=False, f=fn: f()); v_.addWidget(b_); row.addWidget(c_, 1)
+            g.addLayout(row)
+        row = QHBoxLayout()
+        cz = card(); lz = QVBoxLayout(cz); lz.addWidget(label("Glisser-déposer", "h2")); dz = DropZone(); dz.dropped.connect(self.import_dropped); dz.clicked.connect(self.import_files); lz.addWidget(dz); row.addWidget(cz, 2)
+        cw = card(); lw = QVBoxLayout(cw); lw.addWidget(label("Dossier surveillé", "h2")); self.imp_watch_lbl = label("", "muted"); lw.addWidget(self.imp_watch_lbl)
+        bw = QPushButton("Régler le dossier surveillé..."); bw.setObjectName("secondary"); bw.clicked.connect(lambda: self.goto(7)); lw.addWidget(bw); lw.addStretch(); row.addWidget(cw, 2)
+        g.addLayout(row)
+        cr = card(); lr = QVBoxLayout(cr); lr.addWidget(label("Derniers documents importés", "h2")); self.imp_recent = QListWidget(); self.imp_recent.setMinimumHeight(140)
+        self.imp_recent.itemDoubleClicked.connect(lambda it: open_path(it.data(Qt.UserRole))); lr.addWidget(self.imp_recent); g.addWidget(cr, 1)
+        return sc
+
+    def fill_import_page(self, s):
+        if not hasattr(self, "imp_recent"): return
+        on = str(self.settings.value("watch_on", "false")).lower() == "true"; d = str(self.settings.value("watch_dir", "")).strip()
+        self.imp_watch_lbl.setText(f"Actif : les PDF déposés dans « {d} » sont importés tout seuls." if on and d else "Désactivé. Les PDF déposés dans un dossier surveillé sont importés et classés automatiquement.")
+        self.imp_recent.clear()
+        for r in s["recent"]:
+            it = QListWidgetItem(f"📄 {r['title']}   -   importé le {r['imported_at'][:16].replace('T', ' ')}"); it.setData(Qt.UserRole, r["stored_path"]); self.imp_recent.addItem(it)
+
+    def page_controls(self):
+        """Page « Contrôles » : tous les contrôles et outils de correction de l'archive, avec une courte explication."""
+        page = QWidget(); page.setObjectName("page")
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(page); sc.setFrameShape(QFrame.NoFrame)
+        g = QVBoxLayout(page); g.setContentsMargins(18, 14, 18, 18)
+        g.addWidget(label("Contrôles", "h1"))
+        g.addWidget(label("Vérifiez votre archive et corrigez ce qui doit l'être. Rien n'est modifié sans votre accord, et une copie de la base est faite avant chaque correction.", "muted"))
+        groups = (("Documents", (("🔎", "À vérifier", "Documents lus avec un doute (scan faible, valeur incohérente).", "Voir les documents", lambda: self.goto(1, "à vérifier")),
+                                  ("✔", "Classés automatiquement", "Documents classés sans fenêtre : confirmez-les ou rouvrez-les.", "Contrôler...", self.open_auto_review),
+                                  ("⚖", "Durées de conservation", "Dates de fin de conservation et règles applicables.", "Ouvrir...", lambda: self.goto(5)))),
+                  ("Séries et fiches de paie", (("📋", "Fiches de paie", "Dates, mois manquants et doublons des bulletins.", "Contrôler...", self.payslip_audit_ui),
+                                                 ("📊", "Tableau annuel", "Année par année : net de chaque mois, total, moyenne.", "Ouvrir...", self.payslip_table_ui),
+                                                 ("🕳", "Mois manquants", "Trous au milieu des séries (fiches de paie, factures mensuelles).", "Voir les trous...", self.show_gaps),
+                                                 ("📈", "Synthèse mensuelle", "Totaux par type, émetteur, client et année ; export comptable.", "Ouvrir...", self.show_summary))),
+                  ("Styles et classement", (("📊", "Fiabilité des styles", "Part de lectures justes de chaque style.", "Voir...", self.reliability_ui),
+                                             ("🧹", "Un seul style par type", "Fusionner les styles d'un même type de document.", "Simplifier...", self.styles_per_type_ui),
+                                             ("🗂", "Types et rangements", "Choisir le rangement de chaque type de document.", "Ouvrir...", self.types_rangements_ui),
+                                             ("⚖", "Relire et comparer", "Relire les documents et choisir les différences à appliquer.", "Comparer...", self.reread_compare_ui))),
+                  ("Sécurité", (("🛡", "Intégrité de l'archive", "Fichiers présents, taille, PDF lisibles, empreinte SHA-256.", "Contrôler...", self.open_integrity),
+                                ("🕘", "Points de restauration", "Revenir à l'état de la base avant un changement.", "Ouvrir...", self.restore_points_ui),
+                                ("🧪", "Fiabilité de la lecture", "Mesure la qualité de lecture sur vos documents.", "Lancer...", self.reliability_check))))
+        for title, items in groups:
+            g.addWidget(label(title, "h2"))
+            for start in range(0, len(items), 4):
+                row = QHBoxLayout()
+                for ic, t, d, bt, fn in items[start:start + 4]:
+                    c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(f"{ic}  {t}", "h2")); v_.addWidget(label(d, "muted")); v_.addStretch()
+                    b_ = QPushButton(bt); b_.clicked.connect(lambda _=False, f=fn: f()); v_.addWidget(b_); row.addWidget(c_, 1)
+                for _ in range(4 - len(items[start:start + 4])): row.addStretch(1)
+                g.addLayout(row)
+        g.addStretch()
+        return sc
+
     def show_document(self, doc_id):
         """Ouvre la liste des documents sans aucun filtre et sélectionne le document demandé."""
         r = self.db.conn.execute("SELECT id, title FROM documents WHERE id=?", (doc_id,)).fetchone()
@@ -6351,7 +6420,8 @@ def main():
         code = app.exec(); log(f"Fermeture normale (code {code})"); sys.exit(code)
     except SystemExit: raise
     except Exception:
-        log_exception("Echec au demarrage"); fatal_box(APP_NAME, f"Le logiciel n'a pas pu démarrer.\nConsultez :\n{LOG_FILE}"); sys.exit(1)
+        log_exception("Echec au demarrage"); e_ = sys.exc_info()[1]
+        fatal_box(APP_NAME, f"Le logiciel n'a pas pu démarrer.\n\nCause : {type(e_).__name__} : {str(e_)[:300]}\n\nDétails dans :\n{LOG_FILE}"); sys.exit(1)
 
 
 if __name__ == "__main__":

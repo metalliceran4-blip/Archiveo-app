@@ -1,11 +1,15 @@
-# Archiveo 15.1
+# Archiveo 15.2
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.1.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.2.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 15.2 (29/12/2026) : correction du démarrage
+- **La 15.1 ne démarrait pas** : les pages « Importer » et « Contrôles » manquaient dans le code (supprimées par erreur en 14.9). Elles sont recréées et un test de structure vérifie désormais que toutes les méthodes appelées existent. Le message d'erreur au démarrage affiche la cause.
+- **Si votre Archiveo 15.1 ne démarre plus** : fermez-le, recopiez la sauvegarde `14.8_...` faite par la mise à jour (dossier de données) dans le dossier d'installation, ou réinstallez avec l'installateur 15.2.
 
 ## Version 15.1 (29/12/2026)
 - **Six nouveaux thèmes** : Ardoise, Sable, Lavande, Corail, Contraste clair, Contraste élevé (Paramètres › Thème).

@@ -1,5 +1,9 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 15.2 (29/12/2026)
+- Correction du démarrage : la 15.1 ne se lançait plus (« Le logiciel n'a pas pu démarrer », AttributeError : les pages « Importer » et « Contrôles » avaient été supprimées du code par erreur en 14.9). Les deux pages sont recréées (Importer : PDF, dossier, lot avec retouche, scanner, téléphone, e-mail, glisser-déposer, dossier surveillé, derniers documents ; Contrôles : à vérifier, classés automatiquement, fiches de paie, mois manquants, synthèse, fiabilité et un seul style par type, types et rangements, relire et comparer, intégrité, points de restauration).
+- Le message d'erreur du démarrage indique maintenant la cause (type et message de l'erreur) en plus du chemin du journal.
+- Nouveau test de structure (tests/test_structure.py) : toute méthode appelée par la fenêtre principale doit exister, pour qu'une suppression par erreur soit détectée avant la livraison.
 ## 15.1 (29/12/2026)
 - Six nouveaux thèmes (Paramètres › Thème) : Ardoise, Sable, Lavande, Corail, Contraste clair et Contraste élevé (noir et jaune, pour une meilleure lisibilité). Ils s'ajoutent à Turquoise, Clair, Sombre, Bleu nuit et Forêt.
 ## 15.0 (29/12/2026)
