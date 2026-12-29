@@ -789,3 +789,55 @@ def batch_vals_from_cells(base, cells):
         if y:
             v["year"], v["month"] = y, mo
     return v
+
+
+# ================================================================== 7. TRI DE LA LISTE DES DOCUMENTS
+SORT_COLS = ("title", "category", "doc_type", "issuer", "number", "amount", "date", "keep", "ocr", "status", "tags", "subject")      # dans l'ordre des colonnes de la liste
+SORT_DESC_FIRST = (5, 6)                                                                                                         # valeur et date : le plus grand / récent d'abord au premier clic
+
+
+def _rv(r, k):
+    try:
+        return r[k]
+    except (KeyError, IndexError):
+        return None
+
+
+def sort_value(r, col, tmap=None, smap=None):
+    """Valeur de tri d'un document pour la colonne `col` (None = vide, toujours classé à la fin). Textes sans accents ni majuscules, valeurs en nombres, dates en AAAA-MM-JJ."""
+    k = SORT_COLS[col]
+    if k == "amount":
+        return _amount_float(_rv(r, "amount") or "")
+    if k == "date":
+        d = str(_rv(r, "doc_date") or "")[:10]
+        if d:
+            return d
+        y, mo = str(_rv(r, "year") or ""), str(_rv(r, "month") or "")
+        return f"{y}-{mo.zfill(2)}" if y else None
+    if k == "keep":
+        return str(_rv(r, "keep_until") or "") or None
+    if k == "ocr":
+        return _rv(r, "ocr_score") if _rv(r, "ocr") else None
+    if k == "tags":
+        return fold(", ".join((tmap or {}).get(_rv(r, "id"), []))) or None
+    if k == "subject":
+        return fold((smap or {}).get(_rv(r, "subject_id"), "")) or None
+    return fold(str(_rv(r, k) or "")) or None
+
+
+def sort_documents(rows, sorts, tmap=None, smap=None):
+    """Trie les lignes selon [(colonne, croissant), ...] : le premier critère est le principal. Les valeurs vides restent à la fin, dans les deux sens."""
+    rows = list(rows)
+    for col, asc in reversed(sorts or []):
+        full, empty = [], []
+        for r in rows:
+            v = sort_value(r, col, tmap, smap)
+            (empty if v in (None, "") else full).append((v, r))
+        full.sort(key=lambda t: t[0], reverse=not asc)
+        rows = [r for _, r in full] + [r for _, r in empty]
+    return rows
+
+
+def sort_label(sorts, names):
+    """« Date ▼ · Émetteur ▲ » pour le rappel affiché au-dessus de la liste."""
+    return " · ".join(f"{names[c]} {'▲' if asc else '▼'}" for c, asc in sorts or [])

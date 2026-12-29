@@ -82,6 +82,7 @@ def make_style(t):
     """
 
 
+import ged14                                  # noqa : tri de la liste (ged14.sort_documents)
 import ui14                                   # noqa : fenetres Archiveo 14 (controle, trous, historique des styles, synthese, integrite, tableau de validation)
 
 
@@ -4169,11 +4170,16 @@ class MainWindow(QMainWindow):
     def refresh_docs(self):
         t0 = time.time()
         rows = self.current_rows(); total = len(rows)
+        sorts = getattr(self, "doc_sort", None) or []
+        if sorts:
+            try: rows = ged14.sort_documents(rows, sorts, self.db.tags_map() if any(c == 10 for c, _ in sorts) else None, {r_["id"]: r_["name"] for r_ in self.db.subject_all()} if any(c == 11 for c, _ in sorts) else None)
+            except Exception: log_exception("Tri de la liste")
         tot_amt, n_amt = core.sum_amounts(rows)
         if hasattr(self, "more_filters") and any(c.currentIndex() > 0 for c in (self.f_tag, self.f_subject, self.f_keep)) and not self.more_filters.isVisible(): self.more_filters.setVisible(True); self.filters_btn.setChecked(True)
         if total > self.MAX_ROWS: rows = rows[:self.MAX_ROWS]
         tmap = self.db.tags_map(); smap = {r["id"]: r["name"] for r in self.db.subject_all()}
         note = (("Compris : " + " · ".join(self._nl_notes)) if self._nl_notes else "")
+        if sorts: note = (note + "   " if note else "") + "Tri : " + ged14.sort_label(sorts, self.DOC_COLS)
         if total > self.MAX_ROWS: note = (note + "   " if note else "") + f"⚠ {total} résultats : affichage des {self.MAX_ROWS} premiers, affinez la recherche."
         if n_amt: note = (note + "   " if note else "") + f"Σ {core.fmt_eur(tot_amt)} € sur {n_amt} document(s) avec valeur"
         self.nl_info.setText(note)
@@ -5731,17 +5737,48 @@ class MainWindow(QMainWindow):
             self.table.setColumnWidth(j, saved[j] if j < len(saved) and isinstance(saved[j], int) and saved[j] >= 60 else w_)
             self.table.setColumnHidden(j, j in hidden)
         hh.setContextMenuPolicy(Qt.CustomContextMenu); hh.customContextMenuRequested.connect(self.doc_columns_menu)
+        hh.setSectionsClickable(True); hh.setHighlightSections(False); hh.setToolTip("Cliquez sur un titre pour trier (re-clic : sens inverse ; Ctrl+clic : tri secondaire ; clic droit : colonnes)")
+        try: hh.sectionPressed.disconnect(self.table.selectColumn)              # un clic sur l'en-tête trie, il ne sélectionne plus la colonne
+        except Exception: pass
+        try: self.doc_sort = [(int(c), bool(a_)) for c, a_ in json.loads(str(self.settings.value("doc_sort", "[]")) or "[]") if 0 <= int(c) < len(self.DOC_COLS)][:3]
+        except (ValueError, TypeError): self.doc_sort = []
+        hh.sectionClicked.connect(self.doc_header_clicked); self.apply_sort_indicator()
         self._col_timer = QTimer(self); self._col_timer.setSingleShot(True); self._col_timer.setInterval(500); self._col_timer.timeout.connect(self.save_doc_columns)
         hh.sectionResized.connect(lambda *_: self._col_timer.start())
+
+    def apply_sort_indicator(self):
+        hh = self.table.horizontalHeader(); s = getattr(self, "doc_sort", None) or []
+        hh.setSortIndicatorShown(bool(s))
+        if s: hh.setSortIndicator(s[0][0], Qt.AscendingOrder if s[0][1] else Qt.DescendingOrder)
+
+    def doc_header_clicked(self, col):
+        """Tri par colonne : clic = tri (date et valeur : le plus récent / grand d'abord), re-clic = sens inverse, Ctrl+clic = critère secondaire (3 au plus)."""
+        ctrl = bool(QApplication.keyboardModifiers() & Qt.ControlModifier); first_asc = col not in ged14.SORT_DESC_FIRST
+        cur = list(getattr(self, "doc_sort", None) or []); idx = next((k for k, (c, _) in enumerate(cur) if c == col), None)
+        if ctrl:
+            if idx is None: cur = (cur + [(col, first_asc)])[:3]
+            else: cur[idx] = (col, not cur[idx][1])
+        elif idx == 0 and len(cur) == 1: cur = [(col, not cur[0][1])]
+        else: cur = [(col, first_asc)]
+        self.set_doc_sort(cur)
+
+    def set_doc_sort(self, sorts):
+        d = self.selected(); did = d["id"] if d else None
+        self.doc_sort = list(sorts); self.settings.setValue("doc_sort", json.dumps([[c, bool(a_)] for c, a_ in self.doc_sort])); self.apply_sort_indicator(); self.refresh_docs()
+        if did is not None:                                                                      # le document sélectionné reste sélectionné et visible
+            for i in range(self.table.rowCount()):
+                it = self.table.item(i, 0)
+                if it is not None and it.data(Qt.UserRole) == did: self.table.selectRow(i); self.table.scrollToItem(it); break
 
     def doc_columns_menu(self, pos):
         menu = QMenu(self)
         for j, name in enumerate(self.DOC_COLS):
             a_ = menu.addAction(name); a_.setCheckable(True); a_.setChecked(not self.table.isColumnHidden(j)); a_.setData(j)
             if j == 0: a_.setEnabled(False)
-        menu.addSeparator(); reset = menu.addAction("↺ Rétablir l'affichage par défaut")
+        menu.addSeparator(); nosort = menu.addAction("⇅ Supprimer le tri"); reset = menu.addAction("↺ Rétablir l'affichage par défaut")
         chosen = menu.exec(self.table.horizontalHeader().mapToGlobal(pos))
         if chosen is None: return
+        if chosen is nosort: self.set_doc_sort([]); return
         if chosen is reset:
             for j, w_ in enumerate(self.DOC_COL_WIDTHS): self.table.setColumnHidden(j, j in self.DOC_COL_HIDDEN); self.table.setColumnWidth(j, w_)
         else: self.table.setColumnHidden(chosen.data(), not chosen.isChecked())

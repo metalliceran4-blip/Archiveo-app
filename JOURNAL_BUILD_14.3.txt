@@ -1,4 +1,4 @@
-Journal de build 14.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 14.3 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -243,3 +243,7 @@ Journal de build 14.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 14.2 ===
 [OK] doublon reel (ligne existante nommee dans le compte rendu, bouton), entree orpheline remplacee, colonnes (interface simulee) ; 114 tests OK
 [NON EXECUTE] rendu reel Qt de la liste, menu de l'en-tete, show_document
+
+=== 14.3 ===
+[OK] tri : valeurs numeriques, dates, texte sans accent/casse, vides a la fin, tri secondaire (tests) ; logique des clics d'en-tete (interface simulee) ; 117 tests
+[NON EXECUTE] rendu reel Qt : indicateur de tri, clic d'en-tete

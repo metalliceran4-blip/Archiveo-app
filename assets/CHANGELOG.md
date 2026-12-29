@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.3 (29/12/2026)
+- Liste des documents : tri par clic sur l'en-tête de n'importe quelle colonne (date et valeur : plus récent / plus grand d'abord ; re-clic : sens inverse ; Ctrl+clic : critères secondaires, 3 au plus). Tri sans accents ni majuscules, valeurs triées en nombres, cases vides toujours en fin de liste. Le tri est mémorisé, rappelé au-dessus de la liste (« Tri : Date ▼ · Émetteur ▲ ») et supprimable (clic droit sur l'en-tête). Le document sélectionné reste sélectionné.
 ## 14.2 (29/12/2026)
 - Doublons : le compte rendu d'import indique le document déjà archivé (titre, statut, rangement) et propose « Voir le document déjà archivé » (liste sans filtre, document sélectionné). Une entrée dont le fichier archivé a disparu n'est plus comptée comme doublon : elle est remplacée par le nouvel import.
 - Liste des documents : colonnes plus larges et redimensionnables (largeurs mémorisées), colonnes N°, Conserver jusqu'au, Qualité OCR, Étiquettes et Sujet masquées par défaut (clic droit sur l'en-tête pour les réafficher ou rétablir), infobulle avec le texte complet de chaque cellule, aperçu PDF plus étroit.

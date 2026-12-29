@@ -284,6 +284,39 @@ class TestTableau(unittest.TestCase):
         self.assertEqual(ged14.batch_vals_from_cells(base, {"date": "n'importe quoi"})["date"], "n'importe quoi")
 
 
+class TestTri(unittest.TestCase):
+    def rows(self):
+        db = fresh()
+        specs = [("b", "Émile SA", "952,87", "2003-11-30"), ("a", "bureau 2000", "1 564,78", "2017-08-31"), ("c", "Axa", "", "2014-01-31"), ("d", "Zèbre", "2 045,78", ""), ("e", "Axa", "100,00", "2014-01-31")]
+        for t_, iss, amt, d in specs:
+            doc(db, t_, iss, "Facture", d or "2000-01-01", amt)
+            if not d: db.conn.execute("UPDATE documents SET doc_date='', year='', month='' WHERE title=?", (t_,))
+        db.conn.commit()
+        return db.conn.execute("SELECT * FROM documents").fetchall()
+
+    def titles(self, rows):
+        return "".join(r["title"] for r in rows)
+
+    def test_valeur_numerique_et_vides_a_la_fin(self):
+        import ged14
+        rows = self.rows()
+        self.assertEqual(self.titles(ged14.sort_documents(rows, [(5, True)])), "ebadc")           # 100 < 952 < 1 564 < 2 045 (tri numérique, pas alphabétique) ; valeur vide en dernier
+        self.assertEqual(self.titles(ged14.sort_documents(rows, [(5, False)])), "dabec")          # décroissant : le vide reste à la fin
+
+    def test_date_et_texte_sans_accent_ni_casse(self):
+        import ged14
+        rows = self.rows()
+        self.assertEqual(self.titles(ged14.sort_documents(rows, [(6, False)])), "acebd")      # récent d'abord : 2017, 2014, 2014, 2003 ; sans date en dernier
+        self.assertEqual(self.titles(ged14.sort_documents(rows, [(3, True)])), "ceabd")         # Axa, Axa, bureau, Émile, Zèbre (É après b : accents ignorés)
+
+    def test_tri_secondaire(self):
+        import ged14
+        rows = self.rows()
+        r = ged14.sort_documents(rows, [(3, True), (5, False)])                                  # émetteur croissant, puis valeur décroissante
+        self.assertEqual(self.titles(r)[:2], "ec")                                               # Axa : 100 puis (vide)... le vide reste après
+        self.assertEqual(ged14.sort_label([(6, False), (3, True)], ["Titre", "Rangement", "Type", "Émetteur", "N°", "Valeur", "Date du document"]), "Date du document ▼ · Émetteur ▲")
+
+
 def core_amount(s):
     return K.amount_from_text(s)
 
