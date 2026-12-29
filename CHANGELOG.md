@@ -1,5 +1,20 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 15.1 (29/12/2026)
+- Six nouveaux thèmes (Paramètres › Thème) : Ardoise, Sable, Lavande, Corail, Contraste clair et Contraste élevé (noir et jaune, pour une meilleure lisibilité). Ils s'ajoutent à Turquoise, Clair, Sombre, Bleu nuit et Forêt.
+## 15.0 (29/12/2026)
+- Un seul style par type de document : un nouveau style d'un type qui en a déjà un s'ajoute à celui-ci (mises en page, zones, emplacements appris) au lieu d'en créer un second ; il évolue ensuite avec les imports. « Simplifier mes styles existants » (Styles, Plus d'actions › Classement, Outils) fusionne les styles d'un même type en choisissant celui à garder ; types génériques jamais regroupés, types « exemptés » possibles, alerte quand les émetteurs diffèrent. Documents déjà importés non relus ni modifiés (seul leur lien interne vers le style change). Jusqu'à 40 mises en page par style (5 avant).
+- Retouche en lot intelligente : tri des fichiers (PDF numérique / scan net : importés tels quels ; scan à retoucher), contraste adapté à chaque fichier, original conservé si la lecture n'est pas améliorée, bouton « Arrêter le lot », compte rendu fichier par fichier (retouché ou original au choix) avant l'import.
+- Import en tableau par familles : colonne « Famille / style », documents regroupés par famille, filtre par famille et « Appliquer à toute la famille » (type, rangement, étiquettes).
+- Configuration exportable / importable (rangements, étiquettes, champs, sujets, regroupements de types, rangement par type, règles, vues, modèle de nom, styles).
+- Archive autonome : une fiche .json par document (Bibliotheque/.archiveo_meta) tenue à jour en arrière-plan ; « Reconstruire la base depuis les fiches ».
+- Tableau annuel des fiches de paie (année × mois, mois manquants, doublons, total, moyenne, export CSV).
+- Relecture avec comparaison avant / après (dates, valeurs, clients, numéros, émetteurs) : on coche les différences à appliquer.
+- Intégration continue : nouvelle tâche Windows avec Qt réel (hors écran) dans .github/workflows/ci.yml, en plus des tests de logique sous Linux avec PyMuPDF. Nouveau code dans ged15.py (logique) et ui15.py (fenêtres) ; 146 tests dont 9 ignorés ici (PyMuPDF absent de l'environnement de test).
+## 14.9 (29/12/2026)
+- Types de documents et rangements : nouvelle fenêtre (« Plus d'actions › Classement › Types de documents et rangements... », Outils) : pour chaque type (ex. « Carte d'identité ») le rangement voulu ; documents existants, fichiers, styles et prochains imports suivent (rangement imposé au type) ; les rangements éparpillés sont surlignés. Changer le type de documents applique le rangement imposé du nouveau type.
+- Confirmation après chaque import : fenêtre détaillée (résumé, doublons, liste des documents arrivés avec rangement, type, date, valeur, étiquettes) ; « Voir ces documents dans la liste » limite la liste à l'import (bandeau « Afficher tous les documents »). Réglable (Outils › Affichage).
+- Vues épurées : tableau de bord (actions d'abord, cartes de contrôle, graphiques repliables), menu « Plus d'actions » regroupé en rubriques (Classement, Relire un champ, Contrôles et analyses, Exporter, Sécurité), page Outils en onglets (Général, Classement, Fichiers, Sécurité, Diagnostic), taille du texte (normale, grande, très grande).
 ## 14.8 (29/12/2026)
 - Étiquettes et sujet dès l'import : la fenêtre de validation a un champ « Étiquettes (pour la recherche) » (avec la liste des étiquettes existantes) et un « Sujet / dossier » ; les étiquettes saisies sont proposées d'avance au prochain document du même style. Colonne « Étiquettes » dans le tableau de validation. Nouveau « Plus d'actions › Ajouter des étiquettes aux documents sélectionnés ».
 - Tableau de validation : colonne « Style » et bouton « 🔁 Style… » pour changer le style d'une ligne ; le bouton « Changer de style » de « Détails… » (et l'apprentissage) fonctionne enfin dans ce mode (il était sans effet).

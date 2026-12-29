@@ -1,11 +1,24 @@
-# Archiveo 14.8
+# Archiveo 15.1
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.8.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.1.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 15.1 (29/12/2026)
+- **Six nouveaux thèmes** : Ardoise, Sable, Lavande, Corail, Contraste clair, Contraste élevé (Paramètres › Thème).
+
+## Version 15.0 (29/12/2026)
+- **Un seul style par type** : Outils › Classement › « Simplifier mes styles existants… » (ou page Styles). Un nouveau style d'un type déjà connu s'ajoute au style existant et le fait évoluer. Vos documents déjà importés restent gelés.
+- **Importer et retoucher en lot** : seuls les scans qui en ont besoin sont retouchés, l'original est gardé si la lecture n'est pas meilleure, compte rendu fichier par fichier avant l'import.
+- **Tableau de validation par familles**, **configuration exportable** (Outils › Sécurité), **archive autonome** (fiches par document, reconstruction de la base), **tableau annuel des fiches de paie**, **relecture comparée avant / après** (Plus d'actions › Relire un champ).
+
+## Version 14.9 (29/12/2026)
+- **Types de documents et rangements** (« Plus d'actions › Classement › Types de documents et rangements... » ou Outils › Classement) : choisissez, type par type, le rangement voulu (ex. « Papiers d'identité » pour « Carte d'identité »). Les documents existants et leurs fichiers sont rangés, les styles de ce type et les prochains imports suivent.
+- **Confirmation après chaque import** : résumé, doublons et liste des documents arrivés ; bouton « Voir ces documents dans la liste ». Désactivable dans Outils › Général › Affichage.
+- **Vues plus simples** : tableau de bord (boutons d'action en premier, graphiques repliables), « Plus d'actions » en rubriques, page Outils en onglets, taille du texte réglable.
 
 ## Version 14.8 (29/12/2026)
 - **Étiquettes et sujet à l'import** : champ « Étiquettes (pour la recherche) » et « Sujet / dossier » dans la fenêtre de validation et le tableau ; reprises d'avance pour le même style. Recherche : tapez l'étiquette dans la zone de recherche, ou utilisez « Filtres ▾ › Étiquette » (la colonne « Étiquettes » se réaffiche par clic droit sur l'en-tête de la liste). « Plus d'actions › Ajouter des étiquettes aux documents sélectionnés ».

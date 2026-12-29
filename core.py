@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 14.8 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 15.1 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "14.8"
+APP_VERSION = "15.1"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -1565,7 +1565,7 @@ class Database:
             hashes.append(t["page_hash"])
         if doc_hash and all(hash_similarity(doc_hash, h) < 0.98 for h in hashes):
             hashes.append(doc_hash)
-        hashes = hashes[-5:]
+        hashes = hashes[-MAX_LAYOUT_VARIANTS:]
         try:
             old = json.loads(t["label_sig"] or "[]")
         except Exception:
@@ -2428,6 +2428,8 @@ def rollback_update():
 
 
 # ================================================================== ATELIER SCAN (retouche manuelle)
+MAX_LAYOUT_VARIANTS = 40                       # mises en page memorisees par style (un seul style par type : il en accumule plusieurs)
+
 RETOUCH_DEFAULT = {"mode": "gris", "brightness": 0, "contrast": 0, "gamma": 1.0, "auto_levels": True, "background": True, "bg_strength": 100,
                    "sharpen": 0, "denoise": 0, "deskew": True, "angle": 0.0, "rotate": 0, "autocrop": False, "crop_margin": 1.0,
                    "remove_borders": True, "bw_threshold": 150, "crop": None}
@@ -7555,3 +7557,7 @@ try:
     import ged14  # noqa : modules Archiveo 14 (confiance, trous, historique des styles, syntheses, integrite)
 except Exception:
     log_exception("Chargement de ged14")
+try:
+    import ged15  # noqa : modules Archiveo 15 (retouche en lot intelligente, familles, configuration, fiches autonomes, tableau de paie, relecture comparee)
+except Exception:
+    log_exception("Chargement de ged15")

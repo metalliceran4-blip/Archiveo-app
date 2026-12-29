@@ -420,6 +420,39 @@ class TestChangerLeType(unittest.TestCase):
         self.assertEqual(db.payslip_audit()["retype"], [])
 
 
+class TestRangementParType(unittest.TestCase):
+    def test_rangement_par_type_et_prochains_imports(self):
+        db = fresh()
+        tid = db.save_template("Carte d'identité", "Carte d'identité", "Divers", "cni", [])
+        a = doc(db, "cni jean", "Préfecture", "Carte d'identité", "2020-05-01", "", tid)
+        b = doc(db, "cni marie", "Préfecture", "Carte d'identité", "2021-05-01", "")
+        c_ = doc(db, "facture", "EDF", "Facture", "2021-05-01", "10,00")
+        for i in (a, b, c_): db.conn.execute("UPDATE documents SET category=? WHERE id=?", ("Divers" if i != c_ else "Factures", i))
+        db.conn.execute("UPDATE documents SET category='Identité' WHERE id=?", (b,)); db.conn.commit()
+        ov = {o["type"]: o for o in db.type_category_overview()}
+        self.assertEqual(sorted(ov["Carte d'identité"]["cats"]), [("Divers", 1), ("Identité", 1)])                       # rangements actuels incohérents
+        self.assertEqual(ov["Carte d'identité"]["mapped"], "")
+        res = db.set_type_category({"Carte d'identité": "Papiers d'identité", "Facture": " ", "": "x"})
+        self.assertEqual((res["documents"], res["styles"], sorted(res["ids"])), (2, 1, sorted([a, b])))
+        self.assertIn("Papiers d'identité", db.categories())                                                             # le rangement est créé
+        self.assertEqual({r[0] for r in db.conn.execute("SELECT category FROM documents WHERE doc_type=\"Carte d'identité\"")}, {"Papiers d'identité"})
+        self.assertEqual(db.conn.execute("SELECT category FROM documents WHERE id=?", (c_,)).fetchone()[0], "Factures")  # les autres types ne bougent pas
+        self.assertEqual(db.template_get(tid)["category"], "Papiers d'identité")
+        self.assertEqual(db.category_for_type("carte d'identité"), "Papiers d'identité")                                  # prochains imports : casse ignorée
+        self.assertIsNone(db.category_for_type("Facture"))
+        self.assertEqual(db.set_type_category({"Carte d'identité": "Papiers d'identité"})["ids"], [])                      # déjà dans ce rangement : rien à déplacer
+        self.assertEqual(db.type_category_overview()[0]["mapped"], "Papiers d'identité")
+
+    def test_filtre_par_identifiants_et_lignes_de_compte_rendu(self):
+        db = fresh()
+        ids = [doc(db, f"d{i}", "EDF", "Facture", "2021-05-01", "10,00") for i in range(4)]
+        db.tag_apply([ids[1]], add=["garantie"])
+        self.assertEqual(sorted(r["id"] for r in db.view_rows({"ids": [ids[1], ids[3]]})), sorted([ids[1], ids[3]]))
+        self.assertEqual(len(db.view_rows({})), 4)
+        rows = db.doc_rows([ids[3], ids[1], 9999])
+        self.assertEqual([(r["title"], r["tags"]) for r in rows], [("d3", ""), ("d1", "garantie")])                      # ordre conservé, inconnu ignoré
+
+
 class TestPointsDeRestauration(unittest.TestCase):
     def setUp(self):
         import ged14, shutil as sh

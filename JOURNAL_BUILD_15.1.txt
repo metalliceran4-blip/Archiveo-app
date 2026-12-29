@@ -1,4 +1,4 @@
-Journal de build 14.8 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 15.1 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -268,3 +268,15 @@ Journal de build 14.8 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 14.8 ===
 [OK] etiquettes + sujet a l'import (formulaire, tableau, auto), reprise par style, style d'une ligne du tableau (restyle), details avec changement de style / apprentissage dans le tableau, etiquettes rapides ; 128 tests ; interface simulee
 [NON EXECUTE] Qt reel
+
+=== 14.9 ===
+[OK] rangement par type (documents, styles, mapping, prochains imports), filtre par identifiants, lignes du compte rendu ; fenetres et methodes construites (interface simulee) ; 130 tests
+[NON EXECUTE] rendu reel Qt : onglets Outils, tableau de bord replie, menu en rubriques, taille du texte
+
+=== 15.0 ===
+[OK] un seul style par type (fusion, absorption a la creation, exemptions, 40 mises en page), decisions de la retouche en lot (tri / adaptation / original conserve / annulation, avec faux tri et fausse retouche), familles, configuration (aller-retour), fiches autonomes (ecriture, mise a jour, reconstruction, recherche), tableau de paie, relecture comparee ; 146 tests ; fenetres construites en interface simulee
+[NON EXECUTE] PyMuPDF absent de l'environnement de build : tri reel des PDF, retouche et OCR reels (9 tests ignores, a lancer sur Windows) ; Qt reel
+
+=== 15.1 ===
+[OK] six themes ajoutes au dictionnaire THEMES (memes cles que les themes existants) ; tests inchanges
+[NON EXECUTE] rendu reel Qt des themes

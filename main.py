@@ -42,10 +42,25 @@ THEMES = {
     "Sombre": dict(bg="#12161d", panel="#1a2029", text="#e8edf5", muted="#8d9bb0", accent="#1d8cff", accent_text="#ffffff", side="#0c1016", side_text="#e8edf5", border="#2c3542", input="#212936", quick="#2b5d9c"),
     "Bleu nuit": dict(bg="#0b1220", panel="#101a2c", text="#e6efff", muted="#8fa8c4", accent="#00b4d8", accent_text="#04121c", side="#070d18", side_text="#e6efff", border="#223049", input="#16233a", quick="#0e6f86"),
     "Forêt": dict(bg="#101a14", panel="#16221b", text="#e7f2e9", muted="#92ab9b", accent="#2f9e6d", accent_text="#ffffff", side="#0b130e", side_text="#e7f2e9", border="#2b3a30", input="#1d2a22", quick="#2a6e4f"),
+    "Ardoise": dict(bg="#eceff4", panel="#ffffff", text="#232a35", muted="#6a7384", accent="#5b5fc7", accent_text="#ffffff", side="#2f3542", side_text="#f2f4f8", border="#d9dee8", input="#ffffff", quick="#a5a8e6"),
+    "Sable": dict(bg="#f6f1ea", panel="#fffdf9", text="#33291f", muted="#85766a", accent="#c2623a", accent_text="#ffffff", side="#7a4a32", side_text="#fbf4ec", border="#e6dccf", input="#ffffff", quick="#e9b79c"),
+    "Lavande": dict(bg="#f4f1fa", panel="#ffffff", text="#2a2540", muted="#756f91", accent="#7a54d6", accent_text="#ffffff", side="#4b3a8f", side_text="#f6f3ff", border="#e1dbf0", input="#ffffff", quick="#c3b0f0"),
+    "Corail": dict(bg="#fbf3f1", panel="#ffffff", text="#33242a", muted="#8a6f76", accent="#e0566a", accent_text="#ffffff", side="#b8344a", side_text="#fff6f6", border="#f0dcdf", input="#ffffff", quick="#f2aab5"),
+    "Contraste clair": dict(bg="#ffffff", panel="#ffffff", text="#000000", muted="#2b2b2b", accent="#0033cc", accent_text="#ffffff", side="#000000", side_text="#ffffff", border="#000000", input="#ffffff", quick="#99b3ff"),
+    "Contraste élevé": dict(bg="#000000", panel="#0b0b0b", text="#ffffff", muted="#d9d9d9", accent="#ffd400", accent_text="#000000", side="#000000", side_text="#ffffff", border="#ffffff", input="#141414", quick="#8a7400"),
 }
 
 
+UI_SCALE = 1.0
+
+
 def make_style(t):
+    css = _make_style_css(t)
+    if UI_SCALE != 1.0: css = re.sub(r"font-size:(\d+)px", lambda mm: f"font-size:{round(int(mm.group(1)) * UI_SCALE)}px", css)
+    return css
+
+
+def _make_style_css(t):
     return f"""
     QMainWindow, QDialog {{ background:{t['bg']}; }}
     QWidget {{ color:{t['text']}; font-size:13px; }}
@@ -83,6 +98,8 @@ def make_style(t):
 
 
 import ged14                                  # noqa : tri de la liste (ged14.sort_documents)
+import ged15                                 # noqa : retouche en lot intelligente, un seul style par type, configuration, fiches autonomes, tableau de paie, relecture comparee
+import ui15                                   # noqa : fenetres Archiveo 15
 import ui14                                   # noqa : fenetres Archiveo 14 (controle, trous, historique des styles, synthese, integrite, tableau de validation)
 
 
@@ -251,21 +268,23 @@ class OcrWorker(QThread):
 
 
 class BatchRetouchWorker(QThread):
-    """Retouche en lot : memes reglages pour tous les fichiers ; un echec n'arrete pas le lot."""
+    """Retouche en lot intelligente : tri des fichiers, réglages adaptés, original conservé si la lecture n'est pas améliorée ; un échec n'arrête pas le lot, « Arrêter » termine proprement."""
     progress = Signal(int, str); done = Signal(list)
 
-    def __init__(self, files, p, dpi, quality, do_ocr):
-        super().__init__(); self.a = (list(files), p, dpi, quality, do_ocr)
+    def __init__(self, files, p, dpi, quality, do_ocr, opts=None):
+        super().__init__(); self.a = (list(files), p, dpi, quality, do_ocr); self.opts = opts or {}; self._stop = False
+
+    def cancel(self):
+        self._stop = True
 
     def run(self):
-        files, p, dpi, quality, do_ocr = self.a; n = len(files); out = []
-        for i, f in enumerate(files):
-            try:
-                path = core.retouch_pdf(f, p, None, dpi, quality, do_ocr, lambda v, msg, i=i, f=f: self.progress.emit(int((i * 100 + v) / n), f"Fichier {i + 1}/{n} ({Path(f).name}) : {msg}"))
-                out.append((f, path, ""))
-            except Exception as e:
-                log_exception(f"Retouche en lot : {f}"); out.append((f, None, str(e)))
-        self.progress.emit(100, "Terminé"); self.done.emit(out)
+        files, p, dpi, quality, do_ocr = self.a; o = self.opts
+        try:
+            res = ged15.smart_retouch_batch(files, p, dpi, quality, do_ocr, only_needed=o.get("only_needed", True), adaptive=o.get("adaptive", True), keep_best=o.get("keep_best", True),
+                                            progress=lambda v, msg: self.progress.emit(int(v), msg), cancel=lambda: self._stop)
+        except Exception as e:
+            log_exception("Retouche en lot"); res = [{"file": f, "path": None, "status": "échec", "note": str(e)[:200], "kind": "", "level": "", "before": 0.0, "after": None} for f in files]
+        self.done.emit(res)
 
 
 class RetouchWorker(QThread):
@@ -883,6 +902,12 @@ class ScanStudio(QDialog):
         self.cb_ocr = QCheckBox("Lire le texte (OCR) et rendre le PDF consultable"); self.cb_ocr.setChecked(True); r.addWidget(self.cb_ocr)
         eng = "IA (RapidOCR)" if core.AI_MODE != "tesseract" and core.ai_installed() else ("Tesseract" if core.OCR_READY else "aucun moteur installé")
         r.addWidget(label(f"Moteur OCR : {eng}", "muted"))
+        if self.batch:
+            r.addWidget(label("Lot de fichiers", "h2"))
+            self.cb_need = QCheckBox("Ne retoucher que les scans qui en ont besoin (PDF numériques et scans déjà nets : importés tels quels)"); self.cb_need.setChecked(True); r.addWidget(self.cb_need)
+            self.cb_adapt = QCheckBox("Adapter le contraste à chaque fichier (sans écraser le préréglage choisi)"); self.cb_adapt.setChecked(True); r.addWidget(self.cb_adapt)
+            self.cb_best = QCheckBox("Garder l'original si la retouche n'améliore pas la lecture"); self.cb_best.setChecked(True); r.addWidget(self.cb_best)
+            r.addWidget(label("À la fin, un compte rendu fichier par fichier vous laisse choisir la version retouchée ou l'original avant l'import.", "muted"))
         r.addStretch()
         sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(body); sc.setFrameShape(QFrame.NoFrame); sc.setMinimumWidth(430)
         col = QVBoxLayout(); col.addWidget(sc, 1)
@@ -890,6 +915,8 @@ class ScanStudio(QDialog):
         bt = QHBoxLayout()
         self.b_apply = QPushButton(f"✔ Appliquer à tous les fichiers ({len(self.batch)})" if self.batch else "✔ Appliquer et utiliser"); self.b_apply.clicked.connect(self.apply)
         bt.addWidget(self.b_apply)
+        if self.batch:
+            self.b_stop = QPushButton("Arrêter le lot"); self.b_stop.setObjectName("secondary"); self.b_stop.setVisible(False); self.b_stop.clicked.connect(lambda: self.worker.cancel() if getattr(self, "worker", None) is not None else None); bt.addWidget(self.b_stop)
         if import_mode:
             b1 = QPushButton("Importer tout sans retouche" if self.batch else "Importer sans retouche"); b1.setObjectName("secondary"); b1.clicked.connect(lambda: self.done(self.RAW if self.batch else 0))
             b2 = QPushButton("Annuler l'import" if self.batch else "Ignorer ce fichier"); b2.setObjectName("secondary"); b2.clicked.connect(lambda: self.done(self.SKIP))
@@ -1081,13 +1108,14 @@ class ScanStudio(QDialog):
         p = self.params()
         self.busy = True; self.b_apply.setEnabled(False); self.bar.setVisible(True); self.bar.setValue(0)
         if self.batch:
-            self.worker = BatchRetouchWorker(self.batch, p, self.dpi_box.currentData(), int(self.val("quality")), self.cb_ocr.isChecked())
+            self.b_stop.setVisible(True)
+            self.worker = BatchRetouchWorker(self.batch, p, self.dpi_box.currentData(), int(self.val("quality")), self.cb_ocr.isChecked(), {"only_needed": self.cb_need.isChecked(), "adaptive": self.cb_adapt.isChecked(), "keep_best": self.cb_best.isChecked()})
             self.worker.progress.connect(lambda v, msg: (self.bar.setValue(v), self.status.setText(msg))); self.worker.done.connect(self.batch_applied); self.worker.start(); return
         self.worker = RetouchWorker(self.src_path, p, self.overrides, self.dpi_box.currentData(), int(self.val("quality")), self.cb_ocr.isChecked())
         self.worker.progress.connect(lambda v, msg: (self.bar.setValue(v), self.status.setText(msg))); self.worker.done.connect(self.applied); self.worker.start()
 
     def batch_applied(self, results):
-        self.busy = False; self.b_apply.setEnabled(True); self.bar.setVisible(False); self.batch_results = results; self.accept()
+        self.busy = False; self.b_apply.setEnabled(True); self.bar.setVisible(False); self.b_stop.setVisible(False); self.batch_results = results; self.accept()
 
     def applied(self, path, err):
         self.busy = False; self.b_apply.setEnabled(True); self.bar.setVisible(False)
@@ -3340,7 +3368,7 @@ class MainWindow(QMainWindow):
         try: core.purge_undeletable()
         except Exception: pass
         self.settings = QSettings(str(DIRS["config"] / "archiveo.ini"), QSettings.IniFormat)
-        self.apply_rp_settings(); self.apply_core_settings()
+        self.apply_ui_scale(); self.apply_v15_settings(); self.apply_rp_settings(); self.apply_core_settings()
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}"); self.setWindowIcon(QIcon(resource_path("assets/icon.ico"))); fit_screen(self, 1380, 820)
         if not self.settings.value("user"):
             n, ok = QInputDialog.getText(self, "Bienvenue", "Votre prénom :")
@@ -3351,14 +3379,14 @@ class MainWindow(QMainWindow):
         h.addWidget(self.build_sidebar())
         right = QVBoxLayout(); right.setContentsMargins(0, 0, 0, 0); right.addWidget(self.build_topbar())
         self.stack = QStackedWidget()
-        for p in (self.page_dashboard(), self.page_documents(), self.page_models(), self.page_categories(), self.page_logs(), self.page_retention(), self.page_backup(), self.page_tools(), self.page_organisation()): self.stack.addWidget(p)
+        for p in (self.page_dashboard(), self.page_documents(), self.page_models(), self.page_categories(), self.page_logs(), self.page_retention(), self.page_backup(), self.page_tools(), self.page_organisation(), self.page_import(), self.page_controls()): self.stack.addWidget(p)
         right.addWidget(self.stack, 1)
         self.progress = QProgressBar(); self.progress.setVisible(False); right.addWidget(self.progress)
         w = QWidget(); w.setLayout(right); h.addWidget(w, 1)
         self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0)
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
-        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
+        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt); QTimer.singleShot(6500, self.offer_one_style)
         self.watch_seen = set(json.loads(str(self.settings.value("watch_seen", "[]")) or "[]"))
         self.watch_timer = QTimer(self); self.watch_timer.setInterval(30000); self.watch_timer.timeout.connect(self.watch_tick); self.watch_timer.start()
         log(f"Fenetre principale prete en {time.time() - self._t_start:.1f} s ({self.db.stats()['total']} document(s))")
@@ -3395,34 +3423,22 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def build_sidebar(self):
-        s = QFrame(); s.setObjectName("side"); s.setFixedWidth(230)
+        s = QFrame(); s.setObjectName("side"); s.setFixedWidth(210)
         lay = QVBoxLayout(s); lay.setContentsMargins(12, 14, 12, 12)
         logo = QLabel(); logo.setPixmap(QPixmap(resource_path("assets/icon.png")).scaled(56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         lay.addWidget(logo, alignment=Qt.AlignCenter)
-        t = QLabel(APP_NAME); t.setStyleSheet("font-size:20px;font-weight:700;"); lay.addWidget(t, alignment=Qt.AlignCenter); lay.addSpacing(10)
+        t = QLabel(APP_NAME); t.setStyleSheet("font-size:20px;font-weight:700;"); lay.addWidget(t, alignment=Qt.AlignCenter); lay.addSpacing(14)
         self.nav = []
-        def sec(txt): lay.addSpacing(6); lay.addWidget(label(txt, "section"))
-        def btn(txt, idx, status=None, into=None):
-            b = QPushButton(txt); b.setCheckable(True); b.clicked.connect(lambda: self.goto(idx, status)); (into or lay).addWidget(b); self.nav.append((b, idx, status)); return b
-        btn("▦  Tableau de bord", 0)
-        sec("DOCUMENTS"); btn("📁  Tous les documents", 1, ""); self.pending_btn = btn("⏳  À classer", 1, "en attente")
-        self.review_btn = btn("🔎  À vérifier", 1, "à vérifier")
+        def btn(txt, idx, status=None, sub=False):
+            b = QPushButton(txt); b.setCheckable(True); b.clicked.connect(lambda: self.goto(idx, status)); lay.addWidget(b); self.nav.append((b, idx, status))
+            if sub: b.setStyleSheet("padding-left:34px; font-size:12px;")
+            return b
+        btn("🏠  Accueil", 0); btn("📁  Documents", 1, "")
+        self.pending_btn = btn("⏳  À classer", 1, "en attente", sub=True); self.review_btn = btn("🔎  À vérifier", 1, "à vérifier", sub=True)
         self.views_lay = QVBoxLayout(); lay.addLayout(self.views_lay)
-        sec("ORGANISATION"); btn("🗂  Rangements", 3); btn("🏷  Étiquettes, sujets, règles", 8); self.keep_btn = btn("⚖  Conservation", 5)
-        lay.addSpacing(6)
-        self.more_btn = QPushButton(""); self.more_btn.clicked.connect(self.toggle_more); lay.addWidget(self.more_btn)
-        self.more_box = QWidget(); mb = QVBoxLayout(self.more_box); mb.setContentsMargins(10, 0, 0, 0); mb.setSpacing(4)
-        btn("🎯  Styles connus", 2, into=mb); btn("💾  Sauvegarde", 6, into=mb); btn("📜  Journal", 4, into=mb); btn("🩺  Outils et diagnostic", 7, into=mb)
-        lay.addWidget(self.more_box); self.set_more(str(self.settings.value("nav_more", "false")).lower() == "true")
+        btn("⬇  Importer", 9); btn("🔍  Contrôles", 10); self.keep_btn = btn("⚖  Conservation", 5, sub=True); btn("⚙  Réglages", 7)
         lay.addStretch(); lay.addWidget(label(f"Version {APP_VERSION}", "section"), alignment=Qt.AlignCenter)
         return s
-
-    def set_more(self, on):
-        self.more_box.setVisible(bool(on)); self.more_btn.setText("⋯  Moins" if on else "⋯  Plus (styles, sauvegarde, journal, outils)")
-        self.settings.setValue("nav_more", "true" if on else "false")
-
-    def toggle_more(self):
-        self.set_more(not self.more_box.isVisible())
 
     def build_topbar(self):
         bar = card(); l = QHBoxLayout(bar)
@@ -3442,10 +3458,10 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(make_style(self.theme)); self.refresh()
 
     def goto(self, idx, status=None):
-        if idx in (2, 4, 6, 7) and hasattr(self, "more_box") and not self.more_box.isVisible(): self.set_more(True)
         self.stack.setCurrentIndex(idx)
         if idx == 1: self.status_filter = status or ""
-        for b, i, s in self.nav: b.setChecked(i == idx and (idx != 1 or s == (status or "")))
+        par = {2: 7, 4: 7, 6: 7, 3: 1, 8: 1}.get(idx)                                               # pages sans entrée propre : on éclaire leur rubrique
+        for b, i, s in self.nav: b.setChecked((i == idx and (idx != 1 or s == (status or ""))) or (par is not None and i == par and not s))
         self.refresh()
 
     def open_updates(self):
@@ -3637,18 +3653,6 @@ class MainWindow(QMainWindow):
         for key, txt in (("pending", "À classer"), ("review", "Scans à vérifier"), ("watch", "À surveiller (conservation)"), ("total", "Document(s) archivé(s)")):
             v = QVBoxLayout(); n = label("0", "kpi"); self.kpis[key] = n; v.addWidget(n); v.addWidget(label(txt, "muted")); hl.addLayout(v, 1)
         g.addWidget(head)
-        v14 = QHBoxLayout()
-        def mini(big_attr, txt_attr, title, btn_txt, fn):
-            c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(title, "h2")); big = label("0", "kpi"); setattr(self, big_attr, big); v_.addWidget(big)
-            t_ = label("", "muted"); t_.setWordWrap(True); setattr(self, txt_attr, t_); v_.addWidget(t_); b_ = QPushButton(btn_txt); b_.clicked.connect(fn); v_.addWidget(b_); v14.addWidget(c_, 1)
-        mini("v14_auto_n", "v14_auto_t", "Classés automatiquement", "Contrôler…", self.open_auto_review)
-        mini("v14_gap_n", "v14_gap_t", "Mois manquants dans mes séries", "Voir les trous…", self.show_gaps)
-        mini("v14_rel_n", "v14_rel_t", "Styles fiables", "Fiabilité des styles…", self.reliability_ui)
-        g.addLayout(v14)
-        cn = card(); vn = QVBoxLayout(cn); hn = QHBoxLayout(); hn.addWidget(label("Fiches de paie : net par mois (12 derniers mois)", "h2")); hn.addStretch()
-        for txt_, fn_ in (("📈 Synthèse mensuelle…", self.show_summary), ("🛡 Contrôler l'intégrité…", self.open_integrity), ("🕘 Points de restauration…", self.restore_points_ui)):
-            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); hn.addWidget(b_)
-        vn.addLayout(hn); self.v14_chart = BarChart(); vn.addWidget(self.v14_chart); self.v14_integ = label("", "muted"); vn.addWidget(self.v14_integ); g.addWidget(cn)
         qa = card(); ql = QVBoxLayout(qa); row = QHBoxLayout()
         b = QPushButton("🖨  Scanner"); b.setObjectName("quick"); b.clicked.connect(self.scan_device); row.addWidget(b)
         def menu_btn(txt, entries):
@@ -3660,6 +3664,20 @@ class MainWindow(QMainWindow):
         menu_btn("🧰  Plus d'outils", (("✂  Découper un lot", self.split_batch), ("🖨  Feuille intercalaire", self.print_separator), ("💾  Sauvegarder maintenant", self.do_backup),
                                        ("🧪  Contrôle de fiabilité de la lecture", self.reliability_check), ("＋  Ajouter un rappel...", self.upc_add), ("🔍  Détecter les rappels", self.upc_detect), ("📅  Exporter les échéances (.ics)", self.upc_export)))
         row.addStretch(); ql.addLayout(row); g.addWidget(qa)
+        v14 = QHBoxLayout()
+        def mini(big_attr, txt_attr, title, btn_txt, fn):
+            c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(title, "h2")); big = label("0", "kpi"); setattr(self, big_attr, big); v_.addWidget(big)
+            t_ = label("", "muted"); t_.setWordWrap(True); setattr(self, txt_attr, t_); v_.addWidget(t_); b_ = QPushButton(btn_txt); b_.clicked.connect(fn); v_.addWidget(b_); v14.addWidget(c_, 1)
+        mini("v14_auto_n", "v14_auto_t", "Classés automatiquement", "Contrôler…", self.open_auto_review)
+        mini("v14_gap_n", "v14_gap_t", "Mois manquants dans mes séries", "Voir les trous…", self.show_gaps)
+        mini("v14_rel_n", "v14_rel_t", "Styles fiables", "Fiabilité des styles…", self.reliability_ui)
+        g.addLayout(v14)
+        cn = card(); vn = QVBoxLayout(cn); hn = QHBoxLayout(); hn.addWidget(label("Fiches de paie : net par mois (12 derniers mois)", "h2")); hn.addStretch()
+        for txt_, fn_ in (("📈 Synthèse mensuelle…", self.show_summary), ("🛡 Contrôler l'intégrité…", self.open_integrity), ("🕘 Points de restauration…", self.restore_points_ui)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); hn.addWidget(b_)
+        vn.addLayout(hn); self.v14_chart = BarChart(); vn.addWidget(self.v14_chart); self.v14_integ = label("", "muted"); vn.addWidget(self.v14_integ)
+        self.dash_more = QWidget(); dm = QVBoxLayout(self.dash_more); dm.setContentsMargins(0, 0, 0, 0); dm.addWidget(cn)
+        self.dash_more_btn = QPushButton(""); self.dash_more_btn.setObjectName("secondary"); self.dash_more_btn.clicked.connect(lambda: self.set_dash_more(not self.dash_more.isVisible()))
         uc = card(); self.upc_card = uc; ul = QVBoxLayout(uc); uh = QHBoxLayout(); uh.addWidget(label("À surveiller", "h2")); uh.addStretch()
         bm = QPushButton("Actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
         for txt, fn in (("✔  Fait", self.upc_done), ("✖  Ignorer", self.upc_dismiss), ("⏰  Reporter 7 jours", self.upc_snooze), ("📂  Ouvrir le document", self.upc_open)): menu.addAction(txt, fn)
@@ -3674,7 +3692,8 @@ class MainWindow(QMainWindow):
         self.recent.itemDoubleClicked.connect(lambda it: open_path(it.data(Qt.UserRole)))
         c3 = card(); l3 = QVBoxLayout(c3); l3.addWidget(label("Ajouter des documents", "h2"))
         dz = DropZone(); dz.dropped.connect(self.import_dropped); dz.clicked.connect(self.import_files); l3.addWidget(dz); l3.addStretch()
-        grid.addWidget(c1, 3); grid.addWidget(c2, 3); grid.addWidget(c3, 2); g.addLayout(grid, 1)
+        dm.addWidget(c1); grid.addWidget(c2, 3); grid.addWidget(c3, 2); g.addLayout(grid, 1)
+        g.addWidget(self.dash_more_btn, alignment=Qt.AlignLeft); g.addWidget(self.dash_more); self.set_dash_more(str(self.settings.value("dash_more", "false")).lower() == "true")
         return sc
 
     def page_documents(self):
@@ -3695,6 +3714,8 @@ class MainWindow(QMainWindow):
         f3 = QHBoxLayout(); self.nl_cb = QCheckBox("🧠 Comprendre les phrases")
         self.nl_cb.setChecked(str(self.settings.value("nl_search", "true")).lower() == "true"); self.nl_cb.toggled.connect(lambda b: (self.settings.setValue("nl_search", "true" if b else "false"), self.refresh_docs()))
         self.nl_info = label("", "muted"); f3.addWidget(self.nl_cb); f3.addWidget(self.nl_info, 1); l.addLayout(f3); self._nl_notes = []
+        self.ids_banner = QWidget(); ib = QHBoxLayout(self.ids_banner); ib.setContentsMargins(0, 0, 0, 0); self.ids_lbl = label("", "step"); ib.addWidget(self.ids_lbl, 1)
+        b_all = QPushButton("Afficher tous les documents"); b_all.setObjectName("secondary"); b_all.clicked.connect(self.clear_only_ids); ib.addWidget(b_all); self.ids_banner.setVisible(False); l.addWidget(self.ids_banner)
         self.table = QTableWidget(0, 12); self.table.setHorizontalHeaderLabels(["Titre", "Rangement", "Type", "Émetteur", "N°", "Valeur", "Date du document", "Conserver jusqu'au", "Qualité OCR", "Statut", "Étiquettes", "Sujet"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows); self.setup_doc_columns()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.itemDoubleClicked.connect(lambda *_: self.open_selected())
@@ -3706,17 +3727,28 @@ class MainWindow(QMainWindow):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
             r.addWidget(b)
-        bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
-        for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Changer de style...", self.apply_style_selected),
-                          ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending),
-                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui), ("📋  Contrôler mes fiches de paie...", self.payslip_audit_ui), ("🕘  Points de restauration...", self.restore_points_ui), ("🏷  Ajouter des étiquettes aux documents sélectionnés...", self.quick_tags)):
+        bm = QPushButton("Plus d'actions ▾"); bm.setObjectName("secondary"); menu = QMenu(bm)
+        def grp(title_, entries_):
+            sub_ = menu.addMenu(title_)
+            for lab_, fn_ in entries_:
+                if lab_ is None: sub_.addSeparator()
+                elif callable(fn_): sub_.addAction(lab_, fn_)
+                else:
+                    sub2 = sub_.addMenu(lab_)
+                    for l2, f2 in fn_: sub2.addAction(l2, f2)
+        for lab_, fn_ in (("Voir l'original", self.open_original), ("Ouvrir le dossier", self.open_folder), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected),
+                          ("Modifier en lot...", self.bulk_edit), ("🏷  Ajouter des étiquettes...", self.quick_tags)):
             menu.addAction(lab_, fn_)
-        for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
-                                                          ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect))),
-                                 ("🧠  Corriger un champ", (("Le type...", self.change_type_selected), ("La date...", self.correct_date), ("La valeur finale...", lambda: self.correct_field("amount")), ("Le client...", lambda: self.correct_field("client")), ("Le numéro...", lambda: self.correct_field("number")), ("L'émetteur...", lambda: self.correct_field("issuer")))),
-                                 ("📤  Exporter", (("La sélection...", self.export_selection), ("La liste (Excel)...", self.export_list), ("Export comptable (CSV)...", self.export_accounting)))):
-            sub = menu.addMenu(title_)
-            for lab_, fn_ in entries_: sub.addAction(lab_, fn_)
+        menu.addSeparator()
+        grp("🧠  Classement", (("🎨  Changer de style...", self.apply_style_selected), ("🧾  Corriger un champ", (("Le type...", self.change_type_selected), ("La date...", self.correct_date), ("La valeur finale...", lambda: self.correct_field("amount")),
+                                                                                                                  ("Le client...", lambda: self.correct_field("client")), ("Le numéro...", lambda: self.correct_field("number")), ("L'émetteur...", lambda: self.correct_field("issuer")))),
+                               ("🗂  Types de documents et rangements...", self.types_rangements_ui), ("🗂  Regrouper / renommer des types...", self.merge_types_ui), ("🧹  Un seul style par type...", self.styles_per_type_ui), (None, None),
+                               ("🧠  Apprentissage...", self.open_learning), ("▶  Reprendre le classement en attente", self.resume_pending)))
+        grp("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
+                                  ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect), (None, None), ("⚖  Comparer avant / après (tout)...", self.reread_compare_ui)))
+        grp("🔎  Contrôles et analyses", (("📋  Contrôler mes fiches de paie...", self.payslip_audit_ui), ("📊  Tableau annuel des fiches de paie...", self.payslip_table_ui), ("🕳  Trous dans mes séries...", self.show_gaps), ("📈  Synthèse mensuelle...", self.show_summary), ("✔  Documents classés automatiquement...", self.open_auto_review)))
+        grp("📤  Exporter", (("La sélection...", self.export_selection), ("La liste (Excel)...", self.export_list), ("Export comptable (CSV)...", self.export_accounting)))
+        grp("🛡  Sécurité", (("🕘  Points de restauration...", self.restore_points_ui),))
         bm.setMenu(menu); r.addWidget(bm)
         r.addStretch(); bd = QPushButton("🗑 Supprimer"); bd.setObjectName("danger"); bd.clicked.connect(self.delete_documents); r.addWidget(bd); l.addLayout(r)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -3748,7 +3780,8 @@ class MainWindow(QMainWindow):
         for txt_, tip_, fn_ in (("🕘 Historique et restauration...", "Revenir à une copie antérieure du style (faite avant chaque modification, oubli ou fusion)", self.style_history_ui),
                                 ("⛙ Fusionner avec un autre style...", "Le style sélectionné est absorbé par un autre : documents, zones, mises en page, apprentissage", self.merge_styles_ui),
                                 ("⬆ Exporter les styles...", "Fichier à copier sur un autre ordinateur", self.export_styles_ui), ("⬇ Importer des styles...", "Ajoute les styles d'un fichier exporté", self.import_styles_ui),
-                                ("📊 Fiabilité des styles...", "Part de lectures justes par style", self.reliability_ui)):
+                                ("📊 Fiabilité des styles...", "Part de lectures justes par style", self.reliability_ui),
+                                ("🧹 Un seul style par type...", "Fusionne les styles d'un même type de document (les documents importés ne sont pas modifiés)", self.styles_per_type_ui)):
             b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setToolTip(tip_); b_.clicked.connect(fn_); r2.addWidget(b_)
         r2.addStretch(); l.addLayout(r2)
         return w
@@ -4110,6 +4143,7 @@ class MainWindow(QMainWindow):
 
     def refresh(self):
         if not hasattr(self, "theme") or self.restoring: return
+        self.schedule_sidecars()
         s = self.db.stats()
         lb = str(self.settings.value("last_backup", ""))
         self.bk_info.setText("💾 Dernière sauvegarde : " + (fr_date(lb[:10]) if lb else "aucune - pensez à sauvegarder (page Sauvegarde)"))
@@ -4179,6 +4213,7 @@ class MainWindow(QMainWindow):
         f = {"q": self.doc_search.text(), "category": pick(self.f_cat), "doc_type": pick(self.f_type), "year": pick(self.f_year), "month": pick(self.f_month),
              "status": self.status_filter or None, "tag": pick(self.f_tag), "subject_id": sub, "keep": pick(self.f_keep)}
         self._nl_notes = []
+        if getattr(self, "_only_ids", None): f["ids"] = list(self._only_ids)
         if getattr(self, "nl_cb", None) is not None and self.nl_cb.isChecked() and f["q"].strip():
             try:
                 r = core.parse_query(f["q"], self.db.vocab())
@@ -4913,6 +4948,31 @@ class MainWindow(QMainWindow):
         v0.addWidget(label(f"Compilation du {fr_date(core.BUILD_DATE)}  ·  Python {sys.version.split()[0]}  ·  PyMuPDF {getattr(core.fitz, 'VersionBind', '?') if core.fitz else 'absent'}\nDonnées : {core.data_root()}", "muted"))
         rv = QHBoxLayout(); bv = QPushButton("Historique des versions"); bv.setObjectName("secondary"); bv.clicked.connect(self.show_changelog); bc = QPushButton("Copier le numéro de version"); bc.setObjectName("secondary")
         bc.clicked.connect(lambda: (QApplication.clipboard().setText(f"{APP_NAME} {APP_VERSION} ({core.BUILD_DATE})"), self.statusBar().showMessage("Numéro de version copié.", 3000))); bf = QPushButton("🧪 Contrôle de fiabilité de la lecture"); bf.setObjectName("secondary"); bf.clicked.connect(self.reliability_check); rv.addWidget(bv); rv.addWidget(bc); rv.addWidget(bf); rv.addStretch(); v0.addLayout(rv); l.addWidget(c0)
+        cos = card(); vos = QVBoxLayout(cos); vos.addWidget(label("Un seul style par type de document", "h2"))
+        vos.addWidget(label("Un nouveau style d'un type qui en a déjà un s'ajoute à celui-ci (nouvelles mises en page, nouvelles zones) au lieu d'en créer un second : le style évolue. Les documents déjà importés ne sont jamais relus ni modifiés.", "muted"))
+        self.os_cb = QCheckBox("Un seul style par type de document"); self.os_cb.setChecked(str(self.settings.value("one_style", "true")).lower() == "true")
+        self.os_cb.toggled.connect(lambda v: (self.settings.setValue("one_style", "true" if v else "false"), self.apply_v15_settings())); vos.addWidget(self.os_cb)
+        ros = QHBoxLayout(); bos = QPushButton("🧹 Simplifier mes styles existants..."); bos.clicked.connect(self.styles_per_type_ui); ros.addWidget(bos); ros.addStretch(); vos.addLayout(ros); l.addWidget(cos)
+        ccf = card(); vcf = QVBoxLayout(ccf); vcf.addWidget(label("Configuration (types, rangements, étiquettes, règles, styles)", "h2"))
+        vcf.addWidget(label("Un seul fichier contient vos rangements, étiquettes, champs, sujets, regroupements de types, rangement par type, règles, vues, modèle de nom de fichier et styles appris : utile pour repartir d'une base vide, changer d'ordinateur ou tester sans rien perdre.", "muted"))
+        rcf = QHBoxLayout()
+        for txt_, fn_ in (("⬆ Exporter la configuration...", self.export_config_ui), ("⬇ Importer une configuration...", self.import_config_ui)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); rcf.addWidget(b_)
+        rcf.addStretch(); vcf.addLayout(rcf); l.addWidget(ccf)
+        cas = card(); vas = QVBoxLayout(cas); vas.addWidget(label("Archive autonome (fiches de métadonnées)", "h2"))
+        vas.addWidget(label("Archiveo écrit une petite fiche par document dans Bibliotheque/.archiveo_meta (titre, type, date, valeur, rangement, étiquettes, texte lu). Si la base est perdue, « Reconstruire » recrée les documents à partir des PDF de la bibliothèque, sans rien réimporter.", "muted"))
+        self.sc_cb = QCheckBox("Tenir à jour une fiche pour chaque document"); self.sc_cb.setChecked(str(self.settings.value("sidecars_on", "true")).lower() == "true")
+        self.sc_cb.toggled.connect(lambda v: (self.settings.setValue("sidecars_on", "true" if v else "false"), self.schedule_sidecars())); vas.addWidget(self.sc_cb)
+        ras = QHBoxLayout()
+        for txt_, fn_ in (("📝 Mettre à jour toutes les fiches", self.sidecars_all_ui), ("♻ Reconstruire la base depuis les fiches...", self.rebuild_ui)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); ras.addWidget(b_)
+        ras.addStretch(); vas.addLayout(ras); l.addWidget(cas)
+        caf = card(); vaf = QVBoxLayout(caf); vaf.addWidget(label("Affichage", "h2"))
+        raf = QHBoxLayout(); lb_ = label("Taille du texte", "muted"); lb_.setWordWrap(False); lb_.setMinimumWidth(200); raf.addWidget(lb_); cb_sz = QComboBox()
+        for lab_, val_ in (("Normale", 1.0), ("Grande", 1.15), ("Très grande", 1.3)): cb_sz.addItem(lab_, val_)
+        cb_sz.setCurrentIndex(max(0, min(range(3), key=lambda k: abs([1.0, 1.15, 1.3][k] - float(self.settings.value("ui_scale", 1.0)))))); cb_sz.currentIndexChanged.connect(lambda i: self.set_ui_scale(cb_sz.itemData(i))); raf.addWidget(cb_sz); raf.addStretch(); vaf.addLayout(raf)
+        self.imp_cb = QCheckBox("Après chaque import : afficher le détail des documents arrivés (rangement, type, date, valeur, étiquettes)"); self.imp_cb.setChecked(str(self.settings.value("import_detail", "true")).lower() == "true")
+        self.imp_cb.toggled.connect(lambda v: self.settings.setValue("import_detail", "true" if v else "false")); vaf.addWidget(self.imp_cb); l.addWidget(caf)
         cfz = card(); vfz = QVBoxLayout(cfz); vfz.addWidget(label("Documents déjà classés", "h2"))
         vfz.addWidget(label("Les documents déjà classés sont considérés comme justes : un changement (apprentissage après une correction, règle de conservation, style, modèle de nom...) ne s'applique qu'aux PROCHAINS imports, et Archiveo ne propose plus de relire, recalculer, ranger ou renommer vos documents existants au démarrage ou après une correction. Les actions que vous lancez vous-même (Plus d'actions › Relire un champ, Appliquer les règles, Recalculer les durées, Regrouper les types, Contrôler mes fiches de paie, Renommer tous mes fichiers...) restent disponibles.", "muted"))
         self.frz_cb = QCheckBox("Ne jamais modifier automatiquement les documents déjà classés"); self.frz_cb.setChecked(self.freeze_existing()); self.frz_cb.toggled.connect(lambda v: self.settings.setValue("existing_frozen", "true" if v else "false")); vfz.addWidget(self.frz_cb); l.addWidget(cfz)
@@ -4944,7 +5004,7 @@ class MainWindow(QMainWindow):
         self.integ_cb = QCheckBox("Vérifier la présence des fichiers de l'archive une fois par mois (rapide)"); self.integ_cb.setChecked(str(self.settings.value("integrity_auto", "true")).lower() == "true")
         self.integ_cb.toggled.connect(lambda v: self.settings.setValue("integrity_auto", "true" if v else "false")); v14.addWidget(self.integ_cb)
         rb = QHBoxLayout()
-        for txt_, fn_ in (("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui), ("🗂 Regrouper des types de documents...", self.merge_types_ui), ("📋 Contrôler mes fiches de paie...", self.payslip_audit_ui)):
+        for txt_, fn_ in (("🗂 Types de documents et rangements...", self.types_rangements_ui), ("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui), ("🗂 Regrouper des types de documents...", self.merge_types_ui), ("📋 Contrôler mes fiches de paie...", self.payslip_audit_ui)):
             b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setMinimumHeight(34); b_.clicked.connect(fn_); rb.addWidget(b_)
         rb.addStretch(); v14.addLayout(rb); l.addWidget(c14)
         c5 = card(); v5 = QVBoxLayout(c5); v5.addWidget(label("Rangement des fichiers : par année (paie : par destinataire)", "h2"))
@@ -4995,8 +5055,28 @@ class MainWindow(QMainWindow):
         self.diag_table = QTableWidget(0, 3); self.diag_table.setHorizontalHeaderLabels(["Contrôle", "État", "Détail"]); self.diag_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.diag_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.diag_table.setMinimumHeight(240); v3.addWidget(self.diag_table, 1); l.addWidget(c3, 1)
         self.diag_rows = []
-        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(w); sc.setFrameShape(QFrame.NoFrame)             # la page défile : aucune carte n'est écrasée quand la fenêtre est basse
-        return sc
+        groups = (("Général", ("À propos", "Affichage", "Documents déjà classés", "Verrouillage")), ("Classement", ("Classement automatique", "Un seul style", "Apprentissage", "Destinataires", "Échéances")),
+                  ("Fichiers", ("Rangement des fichiers", "Nom des fichiers", "Dossier surveillé")), ("Sécurité", ("Points de restauration", "Configuration", "Archive autonome")), ("Diagnostic", ("Diagnostic",)))
+        try:                                                                                          # page épurée : les cartes sont rangées par onglets
+            widgets = []
+            for _ in range(200):
+                if not l.count(): break
+                it_ = l.takeAt(0)
+                if it_.widget() is not None: widgets.append(it_.widget())
+            head_w = [x for x in widgets if x.objectName() != "card"]; cards = [x for x in widgets if x.objectName() == "card"]
+            for x in head_w: l.addWidget(x)
+            tabs_t = QTabWidget(); pages = {g_[0]: QVBoxLayout() for g_ in groups}
+            for cw in cards:
+                lb_first = cw.findChild(QLabel); title_ = lb_first.text() if lb_first is not None else ""
+                gname = next((g_[0] for g_ in groups if any(title_.startswith(k_) for k_ in g_[1])), "Général"); pages[gname].addWidget(cw, 1 if title_.startswith("Diagnostic") else 0)
+            for g_ in groups:
+                pw = QWidget(); pw.setObjectName("page"); pw.setLayout(pages[g_[0]]); pages[g_[0]].addStretch(0); psc = QScrollArea(); psc.setWidgetResizable(True); psc.setWidget(pw); psc.setFrameShape(QFrame.NoFrame)
+                if pages[g_[0]].count() > 1: tabs_t.addTab(psc, g_[0])
+            l.addWidget(tabs_t, 1)
+        except Exception:
+            log_exception("Onglets de la page Outils")
+            for x in widgets: l.addWidget(x)                                                          # en cas d'échec : l'ancienne page, sans onglets
+        return w
 
     def watch_browse(self):
         d = QFileDialog.getExistingDirectory(self, "Dossier à surveiller", self.watch_dir.text() or str(Path.home()))
@@ -5481,12 +5561,21 @@ class MainWindow(QMainWindow):
         st = ScanStudio(self, files[0], import_mode=True, batch=files); res = st.exec()
         if res == ScanStudio.RAW: self.start_scan(files); return
         if res != QDialog.Accepted: return
-        out, origs, errs = [], {}, []
-        for f, path, err in st.batch_results:
-            if path: out.append(path); origs[path] = f
-            else: out.append(f); errs.append(f"{Path(f).name} : {err}")
-        self.db.log_action("retouche en lot", None, f"{len(out) - len(errs)} fichier(s) retouché(s) sur {len(out)}")
-        if errs: QMessageBox.warning(self, "Retouche en lot", f"{len(errs)} fichier(s) n'ont pas pu être retouchés et seront importés tels quels :\n\n" + "\n".join(errs[:8]))
+        results = st.batch_results
+        rd = ui15.RetouchReportDialog(self, results)
+        if rd.exec() != QDialog.Accepted:
+            for r_ in results:
+                try:
+                    if r_.get("path"): Path(r_["path"]).unlink()
+                except OSError: pass
+            return
+        use = rd.use_retouched(); out, origs = [], {}
+        for r_ in results:
+            if use.get(r_["file"]) and r_.get("path"): out.append(r_["path"]); origs[r_["path"]] = r_["file"]
+            else: out.append(r_["file"])
+        cnt = {}
+        for r_ in results: cnt[r_["status"]] = cnt.get(r_["status"], 0) + 1
+        self.db.log_action("retouche en lot", None, f"{sum(use.values())} fichier(s) importé(s) retouché(s) sur {len(out)} ({', '.join(f'{n} {k}' for k, n in cnt.items())})")
         self.start_scan(out, origs)
 
     def start_scan(self, files, origs=None):
@@ -5602,7 +5691,7 @@ class MainWindow(QMainWindow):
                 wz = StyleWizard(self, self.db, a, i, total); res_wz = wz.exec()
                 if getattr(wz, "picked", None): return self.attach_style(a, wz.picked)
                 if res_wz == QDialog.Accepted and wz.template_id:
-                    self.new_styles += 1
+                    if not self.note_style_absorbed(): self.new_styles += 1
                     return core.analyze_pdf(a["path"], self.db.templates(), force_tpl_id=wz.template_id, known_issuers=self.db.known_issuers(), orig_path=a.get("original_path") or None)
         except Exception as e:
             log_exception("Changement de style"); QMessageBox.warning(self, "Style", f"Changement impossible :\n{e}")
@@ -5628,7 +5717,7 @@ class MainWindow(QMainWindow):
             if getattr(wz, "later", False): a["defer"] = True; return a
             if getattr(wz, "picked", None): return self.attach_style(a, wz.picked)
             if res_wz == QDialog.Accepted and wz.template_id:
-                self.new_styles += 1
+                if not self.note_style_absorbed(): self.new_styles += 1
                 return core.analyze_pdf(a["path"], self.db.templates(), force_tpl_id=wz.template_id, known_issuers=self.db.known_issuers())
         return a
 
@@ -5646,6 +5735,21 @@ class MainWindow(QMainWindow):
         self.v14_chart.set_data([(x["period"][2:], round(x["total"])) for x in ms], self.theme["accent"])
         last = self.db.meta_get("integrity_last"); pb = self.db.meta_get("integrity_problems", "0")
         self.v14_integ.setText("Intégrité de l'archive : " + (f"dernier contrôle le {fr_date(last[:10])}" + (f" · ⚠ {pb} problème(s)" if str(pb) not in ("", "0") else " · ✔ aucun problème") if last else "jamais contrôlée"))
+
+    def set_dash_more(self, on):
+        self.dash_more.setVisible(bool(on)); self.dash_more_btn.setText("▾  Masquer les graphiques et statistiques" if on else "▸  Afficher les graphiques et statistiques"); self.settings.setValue("dash_more", "true" if on else "false")
+
+    def apply_v15_settings(self):
+        try: ged15.configure(str(self.settings.value("one_style", "true")).lower() == "true")
+        except Exception: log_exception("Reglages 15")
+
+    def apply_ui_scale(self):
+        try: globals()["UI_SCALE"] = max(0.9, min(1.6, float(self.settings.value("ui_scale", 1.0))))
+        except (TypeError, ValueError): globals()["UI_SCALE"] = 1.0
+
+    def set_ui_scale(self, v):
+        self.settings.setValue("ui_scale", v); self.apply_ui_scale()
+        if hasattr(self, "theme"): self.setStyleSheet(make_style(self.theme))
 
     def apply_rp_settings(self):
         try: ged14.configure_restore_points(str(self.settings.value("rp_on", "true")).lower() == "true", int(self.settings.value("rp_gap", 60)), int(self.settings.value("rp_max", 40)), int(self.settings.value("rp_trash", 60)))
@@ -5695,6 +5799,10 @@ class MainWindow(QMainWindow):
         tpls = sorted({r["template_id"] for r in rows if r["template_id"]})
         upd = bool(tpls) and QMessageBox.question(self, "Style", f"Les prochains documents de ce style ({len(tpls)} style(s)) doivent-ils aussi recevoir le type « {new} » ?") == QMessageBox.Yes
         ids = [r["id"] for r in rows]; self.release_previews(); n = self.db.set_doc_type(ids, new, update_styles=upd)
+        cat_t = self.db.category_for_type(new)
+        if cat_t:                                                                                 # ce type a un rangement imposé : les documents y vont
+            try: self.db.set_type_category({new: cat_t})
+            except Exception: log_exception("Rangement du nouveau type")
         try: self.db.relocate_documents(ids)
         except Exception: log_exception("Rangement apres changement de type")
         self.auto_rename(ids); self.refresh()
@@ -5718,6 +5826,109 @@ class MainWindow(QMainWindow):
         except Exception: log_exception("Rangement apres correction des fiches de paie")
         self.auto_rename(allids); self.refresh()
         QMessageBox.information(self, "Fiches de paie", f"{len(ids)} date(s) et {len(typed)} type(s) corrigé(s) ; fichiers rangés et renommés selon vos réglages.")
+
+    # ----- 15.0 : un seul style par type, configuration, fiches autonomes, tableau de paie, relecture comparee
+    def styles_per_type_ui(self):
+        self.release_previews(); d = ui15.StylesParTypeDialog(self, self.db)
+        if d.exec() != QDialog.Accepted or not d.plan_applied: return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: res = self.db.one_style_per_type(d.plan_applied)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Un seul style par type"); QMessageBox.warning(self, "Styles", f"Fusion impossible :\n{e}"); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+        QMessageBox.information(self, "Un seul style par type", f"{res['types']} type(s) simplifié(s) : {res['styles']} style(s) fusionné(s) dans le style conservé.\n{res['documents']} document(s) rattaché(s) au style conservé (leur contenu n'a pas été modifié).\nLe style continuera d'évoluer avec les prochains imports.")
+
+    def offer_one_style(self):
+        """Une seule fois : si des types ont plusieurs styles, propose de les simplifier (aucun document n'est touché)."""
+        try:
+            if str(self.settings.value("one_style_offer_15", "")) == "done" or str(self.settings.value("one_style", "true")).lower() != "true": return
+            groups = self.db.style_type_groups()
+            if not groups: return
+            self.settings.setValue("one_style_offer_15", "done")
+            if QMessageBox.question(self, "Un seul style par type", f"{len(groups)} type(s) de document ont plusieurs styles connus (par exemple « {groups[0]['type']} » : {len(groups[0]['styles'])}).\n\nLes fusionner en un seul style par type ? Vos documents déjà importés ne sont pas modifiés.") == QMessageBox.Yes: self.styles_per_type_ui()
+        except Exception: log_exception("Proposition un seul style")
+
+    def note_style_absorbed(self):
+        ab = getattr(self.db, "_style_absorbed", None)
+        if ab: self.db._style_absorbed = None; self.statusBar().showMessage(f"Un seul style par type : la mise en page est ajoutée au style « {ab['name']} » (il évolue).", 9000); return True
+        return False
+
+    def payslip_table_ui(self):
+        self.release_previews(); d = ui15.PayslipTableDialog(self, self.db); d.exec()
+        if getattr(d, "open_id", None): self.show_document(d.open_id)
+
+    def reread_compare_ui(self):
+        self.release_previews(); d = ui15.RereadCompareDialog(self, self.db)
+        if d.exec() != QDialog.Accepted or not d.picks: return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            res = self.db.reread_apply(d.picks); ids = sorted({i for _f, i in d.picks}); mv = 0
+            mv_ids = sorted({i for f, i in d.picks if f in ("date", "client")})
+            if mv_ids: mv = self.db.relocate_documents(mv_ids)["moved"]
+            self.auto_rename(ids)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Relecture comparee"); QMessageBox.warning(self, "Relire", str(e)); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+        QMessageBox.information(self, "Relire", f"{sum(res.values())} modification(s) appliquée(s)" + (f" ; {mv} fichier(s) rangé(s) dans le bon dossier" if mv else "") + ".")
+
+    def export_config_ui(self):
+        p, _ = QFileDialog.getSaveFileName(self, "Exporter la configuration", f"archiveo_configuration_{datetime.date.today():%Y%m%d}.json", "Configuration Archiveo (*.json)")
+        if not p: return
+        try: r = self.db.export_config(p)
+        except Exception as e: log_exception("Export de la configuration"); QMessageBox.warning(self, "Configuration", str(e)); return
+        QMessageBox.information(self, "Configuration", f"Configuration exportée :\n{p}\n\n" + (", ".join(f"{n} {t.replace('_', ' ')}" for t, n in r["tables"].items()) or "aucun réglage") + f" ; {r['styles']} style(s).")
+
+    def import_config_ui(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Importer une configuration", "", "Configuration Archiveo (*.json)")
+        if not p: return
+        if QMessageBox.question(self, "Configuration", "Fusionner cette configuration avec la vôtre ?\nCe qui existe déjà n'est pas écrasé (sauf le modèle de nom de fichier) ; les styles de même nom sont ignorés. Une copie de la base est faite avant.") != QMessageBox.Yes: return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: r = self.db.import_config(p)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Import de la configuration"); QMessageBox.warning(self, "Configuration", str(e)); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+        QMessageBox.information(self, "Configuration", "Ajouté : " + (", ".join(f"{n} {t.replace('_', ' ')}" for t, n in r["ajoutes"].items()) or "rien de nouveau") + f" ; {r['styles']} style(s)" + (" ; modèle de nom de fichier repris" if r["meta"] else "") + ".")
+
+    def schedule_sidecars(self):
+        if str(self.settings.value("sidecars_on", "true")).lower() != "true" or getattr(self, "restoring", False): return
+        t = getattr(self, "_sc_timer", None)
+        if t is None: t = QTimer(self); t.setSingleShot(True); t.timeout.connect(self.sidecar_sweep); self._sc_timer = t
+        t.start(5000)
+
+    def sidecar_sweep(self):
+        """Écrit par petits lots les fiches autonomes absentes ou périmées (sans bloquer l'écran, jamais pendant un import ou une fenêtre ouverte)."""
+        try:
+            if QApplication.activeModalWidget() is not None or (getattr(self, "worker", None) is not None and self.worker.isRunning()): self._sc_timer.start(8000); return
+            todo = self.db.sidecars_pending()
+            if todo:
+                self.db.write_sidecars(todo[:150])
+                if len(todo) > 150: self._sc_timer.start(1500)
+        except Exception: log_exception("Fiches autonomes")
+
+    def sidecars_all_ui(self):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: todo = self.db.sidecars_pending(); n = self.db.write_sidecars(todo)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Fiches autonomes"); QMessageBox.warning(self, "Fiches", str(e)); return
+        QApplication.restoreOverrideCursor(); QMessageBox.information(self, "Fiches autonomes", f"{n} fiche(s) écrite(s) ou mise(s) à jour dans {core.DIRS['lib'] / '.archiveo_meta'}.")
+
+    def rebuild_ui(self):
+        if QMessageBox.question(self, "Reconstruire la base", "Recréer dans la base les documents qui ont une fiche dans la bibliothèque mais qui n'y figurent pas (base perdue ou restaurée à une date ancienne) ?\nLes documents déjà présents ne sont pas touchés. Une copie de la base est faite avant.") != QMessageBox.Yes: return
+        self.release_previews(); QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            def prog(v, msg): self.statusBar().showMessage(f"Reconstruction : {msg}", 2000); QApplication.processEvents()
+            r = self.db.rebuild_from_sidecars(prog)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Reconstruction"); QMessageBox.warning(self, "Reconstruire", str(e)); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+        QMessageBox.information(self, "Reconstruire la base", f"{r['ajoutes']} document(s) recréé(s) ; {r['deja']} déjà présent(s)" + (f" ; {r['sans_pdf']} fiche(s) sans PDF dans la bibliothèque (ignorée(s))" if r["sans_pdf"] else "") + ".")
+
+    def types_rangements_ui(self):
+        """Choisir, type par type, le rangement voulu ; les documents existants, leurs fichiers, les styles et les prochains imports suivent."""
+        self.release_previews(); d = ui14.TypeRangementDialog(self, self.db)
+        if d.exec() != QDialog.Accepted or not getattr(d, "mapping_applied", None): return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            res = self.db.set_type_category(d.mapping_applied); mv = 0
+            if res["ids"]: mv = self.db.relocate_documents(res["ids"])["moved"]
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Rangement par type"); QMessageBox.warning(self, "Rangements", f"Rangement impossible :\n{e}"); return
+        QApplication.restoreOverrideCursor(); self.refresh()
+        QMessageBox.information(self, "Rangements", f"{res['documents']} document(s) et {res['styles']} style(s) rangés ; {mv} fichier(s) déplacé(s) dans le bon dossier.\nLes prochains imports de ces types iront directement dans ce rangement.")
 
     def merge_types_ui(self):
         self.release_previews(); d = ui14.TypeMergeDialog(self, self.db)
@@ -5820,18 +6031,33 @@ class MainWindow(QMainWindow):
         self.refresh(); QMessageBox.information(self, "Styles", f"{len(ids)} style(s) importé(s) (nouveaux styles, les vôtres n'ont pas bougé).")
 
     def import_report(self, title, text):
-        """Compte rendu d'import ; s'il y a des doublons, un bouton ouvre le document déjà archivé dans la liste (plus de « doublon introuvable »)."""
-        rows = getattr(self, "_dup_rows", []) or []; self._dup_rows = []
+        """Confirmation après chaque import : résumé + liste des documents arrivés (réglable dans Outils › Affichage) ; accès direct aux documents importés et aux doublons."""
+        rows = getattr(self, "_dup_rows", []) or []; ids = getattr(self, "_import_ids", []) or []; self._dup_rows = []; self._import_ids = []
+        if ids and str(self.settings.value("import_detail", "true")).lower() == "true":
+            d = ui14.ImportReportDialog(self, self.db, text, ids, rows); d.exec()
+            if d.action == "see": self.show_documents_by_ids(ids)
+            elif d.action == "dup" and rows: self.show_document(rows[0]["id"])
+            return
         box = QMessageBox(self); box.setWindowTitle(title); box.setIcon(QMessageBox.Information); box.setText(text)
         ok_b = box.addButton("OK", QMessageBox.AcceptRole); see_b = box.addButton("Voir le document déjà archivé" if len(rows) == 1 else "Voir le premier doublon", QMessageBox.ActionRole) if rows else None
         box.exec()
         if see_b is not None and box.clickedButton() is see_b: self.show_document(rows[0]["id"])
 
+    def show_documents_by_ids(self, ids):
+        """Liste des documents réduite à ces identifiants (ex. : le dernier import) ; le bandeau « Afficher tous les documents » rétablit la liste."""
+        self._only_ids = list(ids); self.goto(1, "")
+        self.doc_search.blockSignals(True); self.doc_search.setText(""); self.doc_search.blockSignals(False)
+        for b_ in (self.f_cat, self.f_type, self.f_year, self.f_month, self.f_tag, self.f_subject, self.f_keep): b_.blockSignals(True); b_.setCurrentIndex(0); b_.blockSignals(False)
+        self.ids_banner.setVisible(True); self.ids_lbl.setText(f"Affichage limité à {len(ids)} document(s) (dernier import)."); self.refresh_docs()
+
+    def clear_only_ids(self):
+        self._only_ids = []; self.ids_banner.setVisible(False); self.refresh_docs()
+
     def show_document(self, doc_id):
         """Ouvre la liste des documents sans aucun filtre et sélectionne le document demandé."""
         r = self.db.conn.execute("SELECT id, title FROM documents WHERE id=?", (doc_id,)).fetchone()
         if not r: QMessageBox.information(self, "Document", "Ce document n'existe plus."); return
-        self.goto(1, "")
+        self._only_ids = []; self.ids_banner.setVisible(False); self.goto(1, "")
         self.doc_search.blockSignals(True); self.doc_search.setText(""); self.doc_search.blockSignals(False)
         for b_ in (self.f_cat, self.f_type, self.f_year, self.f_month, self.f_tag, self.f_subject, self.f_keep): b_.blockSignals(True); b_.setCurrentIndex(0); b_.blockSignals(False)
         for attempt in range(2):
@@ -6009,7 +6235,7 @@ class MainWindow(QMainWindow):
         valid = [a for a in results if "error" not in a]; err = len(results) - len(valid); ok = later = review = skipped = dup = known = reinforced = 0
         self.new_styles = 0; self.relearn_rest = False; rescan = None; dup_notes = []; dup_rows = []; stale = 0
         auto_on = str(self.settings.value("auto_on", "false")).lower() == "true" and not getattr(self, "skip_auto_once", False); self.skip_auto_once = False
-        auto_n = 0; batch = []; self.batch_mode = False; bmode = str(self.settings.value("batch_mode", "ask"))
+        t_import = datetime.datetime.now().isoformat(timespec="seconds"); auto_n = 0; batch = []; self.batch_mode = False; bmode = str(self.settings.value("batch_mode", "ask"))
         if len(valid) >= 3 and bmode != "never":
             if bmode == "always": self.batch_mode = True
             else:
@@ -6033,7 +6259,10 @@ class MainWindow(QMainWindow):
                 except Exception: log_exception("Re-analyse")
             if a["status"] == "known": known += 1
             a = self.resolve_style(a, i, len(valid))
-            try: a["doc_type"] = self.db.canon_type(a.get("doc_type"))                           # type déjà regroupé par l'utilisateur
+            try:
+                a["doc_type"] = self.db.canon_type(a.get("doc_type"))                           # type déjà regroupé par l'utilisateur
+                cat_t = self.db.category_for_type(a.get("doc_type"))                            # rangement imposé à ce type de document
+                if cat_t: a["category"] = cat_t
             except Exception: log_exception("Type regroupe")
             if a.get("defer"):
                 try: self.db.insert_document(a, self.pending_values(a), "en attente"); later += 1
@@ -6095,7 +6324,7 @@ class MainWindow(QMainWindow):
                     except Exception: log_exception("Validation en tableau"); skipped += 1
             else: skipped += len(batch)
         log(f"Import termine : classes={ok} auto={auto_n} attente={later} a_verifier={review} ignores={skipped} doublons={dup} erreurs={err} styles_connus={known} nouveaux_styles={self.new_styles} styles_renforces={reinforced}")
-        self._dup_rows = dup_rows; self.import_report("Import terminé", f"Classés : {ok}" + (f" (dont {auto_n} automatiquement : à contrôler depuis le tableau de bord)" if auto_n else "") + f"\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else "") + (("\n\nDoublons ignorés (déjà archivés) :\n" + "\n".join(dup_notes[:6]) + ("\n..." if len(dup_notes) > 6 else "")) if dup_notes else "") + (f"\n\nEntrée(s) orpheline(s) remplacée(s) : {stale} (le fichier archivé était introuvable ; le document a été réimporté)." if stale else ""))
+        self._dup_rows = dup_rows; self._import_ids = [r_[0] for r_ in self.db.conn.execute("SELECT id FROM documents WHERE imported_at>=? ORDER BY id", (t_import,))]; self.import_report("Import terminé", f"Classés : {ok}" + (f" (dont {auto_n} automatiquement : à contrôler depuis le tableau de bord)" if auto_n else "") + f"\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else "") + (("\n\nDoublons ignorés (déjà archivés) :\n" + "\n".join(dup_notes[:6]) + ("\n..." if len(dup_notes) > 6 else "")) if dup_notes else "") + (f"\n\nEntrée(s) orpheline(s) remplacée(s) : {stale} (le fichier archivé était introuvable ; le document a été réimporté)." if stale else ""))
         core.READ_CACHE.clear()
         self.refresh()
         if rescan: self.scan_device(preset=rescan)

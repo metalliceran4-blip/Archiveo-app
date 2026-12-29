@@ -26,6 +26,7 @@ def _schema(self):
     c.execute("CREATE TABLE IF NOT EXISTS template_history (id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER, ts TEXT, reason TEXT, state_hash TEXT, state_json TEXT)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_thist ON template_history(template_id, id)")
     c.execute("CREATE TABLE IF NOT EXISTS type_alias (alias TEXT PRIMARY KEY, canonical TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS type_category (type_fold TEXT PRIMARY KEY, doc_type TEXT, category TEXT)")
     try:
         c.execute("ALTER TABLE documents ADD COLUMN stored_sha TEXT")
     except Exception:
@@ -492,7 +493,7 @@ def merge_templates(self, keep, drop):
             hashes.append(h)
     sig = k.get("label_sig") if js(k.get("label_sig")) else d.get("label_sig")
     self.conn.execute("UPDATE templates SET page_hashes=?, label_sig=?, sig_samples=?, pages_sig=COALESCE(NULLIF(pages_sig,''),?), issuer_name=COALESCE(NULLIF(issuer_name,''),?) WHERE id=?",
-                      (json.dumps(hashes[-5:]), sig or "[]", int(k.get("sig_samples") or 0) + int(d.get("sig_samples") or 0), d.get("pages_sig") or "", d.get("issuer_name") or "", keep))
+                      (json.dumps(hashes[-core.MAX_LAYOUT_VARIANTS:]), sig or "[]", int(k.get("sig_samples") or 0) + int(d.get("sig_samples") or 0), d.get("pages_sig") or "", d.get("issuer_name") or "", keep))
     self.conn.execute("UPDATE zone_votes SET scope=? WHERE scope=?", (f"t{keep}", f"t{drop}"))
     self.conn.execute("DELETE FROM zone_stats WHERE scope=?", (f"t{drop}",))
     self.conn.execute("UPDATE OR IGNORE field_hints SET key=? WHERE scope='style' AND key=?", (str(keep), str(drop)))
@@ -1365,3 +1366,83 @@ def set_doc_type(self, ids, new_type, update_styles=False):
     self.conn.commit()
     self.log_action("types", None, f"Type « {new_type} » appliqué à {n} document(s)")
     return n
+
+
+# ================================================================== 11. RANGEMENT PAR TYPE DE DOCUMENT + COMPTE RENDU D'IMPORT
+@_ext
+def type_category_overview(self):
+    """Pour chaque type de document : nombre de documents, rangements actuels [(rangement, n)] et rangement impose aux prochains imports (« » si aucun)."""
+    self._g14_schema()
+    maps = {r[0]: r[1] for r in self.conn.execute("SELECT type_fold, category FROM type_category")}
+    cats = {}
+    for r in self.conn.execute("SELECT doc_type, COALESCE(category,'') c, COUNT(*) n FROM documents WHERE COALESCE(doc_type,'')<>'' GROUP BY doc_type, c"):
+        cats.setdefault(r["doc_type"], []).append((r["c"], r["n"]))
+    out = []
+    for t, lst in cats.items():
+        lst.sort(key=lambda x: -x[1])
+        out.append({"type": t, "docs": sum(n for _, n in lst), "cats": lst, "mapped": maps.get(fold(t), "")})
+    return sorted(out, key=lambda x: fold(x["type"]))
+
+
+@_ext
+def category_for_type(self, t):
+    """Rangement impose a ce type de document (regle « type -> rangement »), ou None."""
+    if not t:
+        return None
+    self._g14_schema()
+    r = self.conn.execute("SELECT category FROM type_category WHERE type_fold=?", (fold(t),)).fetchone()
+    return r[0] if r and r[0] else None
+
+
+@_ext
+def set_type_category(self, mapping):
+    """{type: rangement} : tous les documents de ces types et leurs styles passent dans ce rangement (cree s'il n'existe pas), et les prochains imports de ce type y seront ranges.
+    Retourne {'documents', 'styles', 'ids'} : ids = documents dont le rangement a change (leurs fichiers sont a deplacer ensuite avec relocate_documents)."""
+    mapping = {t: (c_ or "").strip() for t, c_ in (mapping or {}).items() if t and (c_ or "").strip()}
+    if not mapping:
+        return {"documents": 0, "styles": 0, "ids": []}
+    self._g14_schema()
+    self.restore_point("rangement par type de document", force=True)
+    out = {"documents": 0, "styles": 0, "ids": []}
+    known = {fold(x) for x in self.categories()}
+    for t, cat in mapping.items():
+        if fold(cat) not in known:
+            self.add_category(cat); known.add(fold(cat))
+        ids = [r[0] for r in self.conn.execute("SELECT id FROM documents WHERE doc_type=? AND COALESCE(category,'')<>?", (t, cat))]
+        if ids:
+            for k in range(0, len(ids), 400):
+                part = ids[k:k + 400]
+                self.conn.execute(f"UPDATE documents SET category=? WHERE id IN ({','.join('?' * len(part))})", [cat] + part)
+        out["ids"] += ids
+        out["styles"] += self.conn.execute("UPDATE templates SET category=? WHERE doc_type=? AND COALESCE(category,'')<>?", (cat, t, cat)).rowcount
+        self.conn.execute("INSERT OR REPLACE INTO type_category(type_fold, doc_type, category) VALUES (?,?,?)", (fold(t), t, cat))
+    out["documents"] = len(out["ids"])
+    self.conn.commit()
+    self.log_action("rangement", None, f"Rangement par type : {mapping} -> {out['documents']} document(s), {out['styles']} style(s)")
+    return out
+
+
+@_ext
+def doc_rows(self, ids):
+    """Lignes d'affichage (titre, rangement, type, emetteur, date, valeur, statut, etiquettes) de documents ; ordre des ids conserve."""
+    ids = [int(i) for i in ids or []]; rows = {}
+    for k in range(0, len(ids), 400):
+        part = ids[k:k + 400]
+        for r in self.conn.execute(f"SELECT id, title, category, doc_type, issuer, doc_date, amount, status FROM documents WHERE id IN ({','.join('?' * len(part))})", part):
+            rows[r["id"]] = dict(r, tags=", ".join(self.doc_tag_names(r["id"])))
+    return [rows[i] for i in ids if i in rows]
+
+
+_orig_view_rows = core.Database.view_rows
+
+
+def _view_rows(self, filters):
+    rows = _orig_view_rows(self, filters)
+    ids = (filters or {}).get("ids")
+    if ids:
+        keep = set(int(i) for i in ids)
+        rows = [r for r in rows if r["id"] in keep]
+    return rows
+
+
+core.Database.view_rows = _view_rows

@@ -13,7 +13,12 @@ import time
 
 import core
 import ged14
+import ged15
 from core import log, log_exception
+
+
+def fold_key(s):
+    return core.fold(s or "")
 
 
 def label(text, kind=""):
@@ -224,7 +229,7 @@ class IntegrityDialog(QDialog):
 # ---------------------------------------------------------------- validation en tableau
 class BatchValidateDialog(QDialog):
     """Valider plusieurs documents d'un coup : un tableau (corrigez les cellules), l'aperçu du PDF de la ligne, les documents sûrs déjà cochés. Style, type, étiquettes : modifiables ligne par ligne."""
-    COLS = ["✔", "Confiance", "Fichier", "Style", "Type", "Émetteur", "Date", "Numéro", "Valeur", "Rangement", "Étiquettes", "Remarque"]
+    COLS = ["✔", "Confiance", "Fichier", "Famille / style", "Type", "Émetteur", "Date", "Numéro", "Valeur", "Rangement", "Étiquettes", "Remarque"]
     ICON = {0: "🟢 sûr", 1: "🟠 à vérifier", 2: "🔴 doute"}
     EDIT = {4: "doc_type", 5: "issuer", 6: "date", 7: "number", 8: "amount", 9: "category", 10: "tags"}
 
@@ -236,12 +241,17 @@ class BatchValidateDialog(QDialog):
         self.t = QTableWidget(0, len(self.COLS)); self.t.setHorizontalHeaderLabels(self.COLS); self.t.setSelectionBehavior(QAbstractItemView.SelectRows); self.t.verticalHeader().setVisible(False)
         for j, w_ in enumerate((34, 100, 190, 150, 100, 140, 95, 100, 90, 110, 150)): self.t.setColumnWidth(j, w_)
         self.t.horizontalHeader().setStretchLastSection(True); left.addWidget(self.t, 1)
-        self.only_doubt = QCheckBox("N'afficher que les documents à vérifier ou en doute"); self.only_doubt.toggled.connect(self.apply_filter); left.addWidget(self.only_doubt)
+        fr = QHBoxLayout(); self.only_doubt = QCheckBox("N'afficher que les documents à vérifier ou en doute"); self.only_doubt.toggled.connect(self.apply_filter); fr.addWidget(self.only_doubt)
+        self.fam_box = QComboBox(); self.fam_box.setMinimumWidth(260); self.fam_box.currentIndexChanged.connect(lambda _i: self.apply_filter(self.only_doubt.isChecked())); fr.addWidget(self.fam_box)
+        self.fam_btn = QPushButton("Appliquer à toute la famille"); self.fam_btn.setObjectName("secondary"); self.fam_btn.setToolTip("Copie le type, le rangement et les étiquettes de la ligne sélectionnée sur les autres documents de la même famille (même style, ou même type et émetteur). Dates, numéros et valeurs ne sont pas copiés.")
+        self.fam_btn.clicked.connect(self.apply_family); fr.addWidget(self.fam_btn); fr.addStretch(); left.addLayout(fr)
+        self.fam_note = label("", "muted"); left.addWidget(self.fam_note)
         self.docs = []
-        for a in docs: self.docs.append(self.make_doc(a, make_vals(a)))
+        for a in sorted(docs, key=lambda x: (fold_key(ged15.family_key(x)[1]), x["original_name"].lower())): self.docs.append(self.make_doc(a, make_vals(a)))       # les documents d'une même famille se suivent
         self.t.blockSignals(True)
         for d in self.docs: self.add(d)
         self.t.blockSignals(False)
+        self.fill_fam_box()
         r = QHBoxLayout()
         for txt, fn, sec in (("Cocher les 🟢 sûrs", self.check_sure, True), ("Tout cocher", lambda: self.check_all(True), True), ("Tout décocher", lambda: self.check_all(False), True), ("🔁 Style…", self.restyle, True), ("Détails…", self.details, True), ("Annuler (tout ignorer)", self.reject, True), ("✔ Classer les lignes cochées", self.accept, False)):
             b = QPushButton(txt); b.clicked.connect(fn)
@@ -265,12 +275,35 @@ class BatchValidateDialog(QDialog):
 
     def fill(self, i, d):
         a, v = d["a"], d["vals"]
-        for j, txt in ((1, self.ICON[d["level"]]), (2, a["original_name"]), (3, (a.get("template_name") or "—") if a.get("template_id") else "— aucun —"), (11, d["note"])):
+        for j, txt in ((1, self.ICON[d["level"]]), (2, a["original_name"]), (3, ged15.family_key(a)[1] if a.get("template_id") else "— " + ged15.family_key(a)[1]), (11, d["note"])):
             it = QTableWidgetItem(txt); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, j, it)
         for j, k in self.EDIT.items(): self.t.setItem(i, j, QTableWidgetItem(str(v.get(k) or "")))
 
+    def fam(self, i):
+        return ged15.family_key(self.docs[i]["a"])
+
+    def fill_fam_box(self):
+        cur = self.fam_box.currentData(); counts = {}
+        for i in range(len(self.docs)):
+            k, lab = self.fam(i); n, _l = counts.get(k, (0, lab)); counts[k] = (n + 1, lab)
+        self.fam_box.blockSignals(True); self.fam_box.clear(); self.fam_box.addItem(f"Toutes les familles ({len(counts)})", None)
+        for k, (n, lab) in sorted(counts.items(), key=lambda kv: fold_key(kv[1][1])): self.fam_box.addItem(f"{lab}  ({n})", k)
+        self.fam_box.setCurrentIndex(max(0, self.fam_box.findData(cur))); self.fam_box.blockSignals(False)
+
     def apply_filter(self, on):
-        for i, d in enumerate(self.docs): self.t.setRowHidden(i, bool(on) and d["level"] == 0)
+        k = self.fam_box.currentData()
+        for i, d in enumerate(self.docs): self.t.setRowHidden(i, (bool(on) and d["level"] == 0) or (k is not None and self.fam(i)[0] != k))
+
+    def apply_family(self):
+        i = self.t.currentRow()
+        if not 0 <= i < len(self.docs): return
+        vals = self.row_vals(i); key, lab = self.fam(i); n = 0
+        for j in range(len(self.docs)):
+            if j != i and self.fam(j)[0] == key:
+                for col, k in ((4, "doc_type"), (9, "category"), (10, "tags")):
+                    if self.t.item(j, col): self.t.item(j, col).setText(str(vals.get(k) or ""))
+                n += 1
+        self.fam_note.setText(f"Famille « {lab} » : type, rangement et étiquettes copiés sur {n} autre(s) document(s)." if n else f"Famille « {lab} » : aucun autre document.")
 
     def show_preview(self, row):
         if row is None or not 0 <= row < len(self.docs): return
@@ -290,7 +323,7 @@ class BatchValidateDialog(QDialog):
 
     def replace_doc(self, i, a, vals):
         keep = self.t.item(i, 0).checkState() if self.t.item(i, 0) else Qt.Unchecked
-        self.docs[i] = self.make_doc(a, vals); self.t.item(i, 0).setCheckState(Qt.Checked if self.docs[i]["level"] == 0 else keep); self.fill(i, self.docs[i]); self.show_preview(i)
+        self.docs[i] = self.make_doc(a, vals); self.t.item(i, 0).setCheckState(Qt.Checked if self.docs[i]["level"] == 0 else keep); self.fill(i, self.docs[i]); self.fill_fam_box(); self.show_preview(i)
 
     def restyle(self):
         i = self.t.currentRow()
@@ -452,3 +485,68 @@ class RestorePointsDialog(QDialog):
         if not p: return
         if QMessageBox.question(self, "Supprimer", f"Supprimer le point « {p['label']} » du {time.strftime('%d/%m/%Y %H:%M', time.localtime(p['t']))} ?") == QMessageBox.Yes:
             ged14.delete_restore_point(p["path"]); self.load()
+
+
+# ---------------------------------------------------------------- types de documents et rangements
+class TypeRangementDialog(QDialog):
+    """Pour chaque type de document : où sont rangés ses documents aujourd'hui, et dans quel rangement ils DOIVENT l'être (documents existants, styles et prochains imports)."""
+    NONE = "(ne pas changer)"
+
+    def __init__(self, parent, db):
+        super().__init__(parent); self.db = db; self.setWindowTitle("Types de documents et rangements"); fit(self, 1000, 660, 800, 480)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Colonne de droite : choisissez (ou tapez pour créer) le rangement où doivent être rangés TOUS les documents de ce type, par exemple « Papiers d'identité » pour les cartes d'identité. Les documents existants sont déplacés (fichiers compris), les styles de ce type et les prochains imports suivent. Les lignes surlignées ont des documents répartis dans plusieurs rangements. Une copie de la base est faite avant.", "muted"))
+        self.rows = db.type_category_overview(); cats = db.categories()
+        self.t = table(["Type de document", "Documents", "Rangements actuels", "Rangement voulu"], [250, 90, 330, 250]); self.combos = {}
+        for o in self.rows:
+            now = ", ".join(f"{c_ or '(aucun)'} ({n})" for c_, n in o["cats"])
+            i = add_row(self.t, [o["type"], o["docs"], now, ""], o["type"])
+            cb = QComboBox(); cb.setEditable(True); cb.addItem(self.NONE)
+            for c_ in cats: cb.addItem(c_)
+            if o["mapped"]: cb.setCurrentText(o["mapped"])
+            if len(o["cats"]) > 1:
+                for j in range(3): self.t.item(i, j).setBackground(QColor("#fff3cd"))
+            self.t.setCellWidget(i, 3, cb); self.combos[o["type"]] = cb
+        lay.addWidget(self.t, 1)
+        r = QHBoxLayout(); b1 = QPushButton("✔ Appliquer et ranger les fichiers"); b1.clicked.connect(self.apply); b2 = QPushButton("Fermer"); b2.setObjectName("secondary"); b2.clicked.connect(self.reject)
+        r.addWidget(b1); r.addWidget(b2); r.addStretch(); lay.addLayout(r)
+
+    def mapping(self):
+        out = {}
+        for t, cb in self.combos.items():
+            txt = (cb.currentText() or "").strip()
+            cur = next((o for o in self.rows if o["type"] == t), None)
+            if txt and txt != self.NONE and (cur is None or txt != cur["mapped"] or len(cur["cats"]) > 1 or cur["cats"][0][0] != txt): out[t] = txt
+        return out
+
+    def apply(self):
+        mp = self.mapping()
+        if not mp: QMessageBox.information(self, "Rangements", "Aucun changement choisi."); return
+        n = {o["type"]: o["docs"] for o in self.rows}
+        if QMessageBox.question(self, "Rangements", "Ranger ainsi ?\n\n" + "\n".join(f"•  {t}  ({n.get(t, 0)})  →  {c_}" for t, c_ in mp.items()) + "\n\nLes fichiers sont déplacés ; une copie de la base est faite avant.") != QMessageBox.Yes: return
+        self.mapping_applied = mp; self.accept()
+
+
+# ---------------------------------------------------------------- confirmation apres chaque import
+class ImportReportDialog(QDialog):
+    """Compte rendu d'un import : ce qui a été fait, la liste des documents arrivés (rangement, type, date, valeur, étiquettes), les doublons ; accès direct à ces documents."""
+
+    def __init__(self, parent, db, text, ids, dup_rows):
+        super().__init__(parent); self.action = ""; self.ids, self.dup_rows = ids, dup_rows
+        self.setWindowTitle("Import terminé"); fit(self, 1080, 680, 820, 480)
+        lay = QVBoxLayout(self)
+        info = label(text, "step"); info.setWordWrap(True); lay.addWidget(info)
+        rows = db.doc_rows(ids)
+        lay.addWidget(label(f"Documents arrivés dans l'archive ({len(rows)}) :", "h2"))
+        t = table(["Titre", "Rangement", "Type", "Émetteur", "Date", "Valeur", "Étiquettes", "Statut"], [280, 150, 120, 150, 90, 90, 130, 90]); lay.addWidget(t, 1)
+        for r in rows: add_row(t, [r["title"], r["category"], r["doc_type"], r["issuer"], r["doc_date"], r["amount"], r["tags"], r["status"]], r["id"])
+        if not rows: lay.addWidget(label("Aucun nouveau document.", "muted"))
+        b = QHBoxLayout()
+        if rows:
+            b1 = QPushButton("Voir ces documents dans la liste"); b1.clicked.connect(lambda: self.finish("see")); b.addWidget(b1)
+        if dup_rows:
+            b2 = QPushButton("Voir le document déjà archivé" if len(dup_rows) == 1 else "Voir le premier doublon"); b2.setObjectName("secondary"); b2.clicked.connect(lambda: self.finish("dup")); b.addWidget(b2)
+        b3 = QPushButton("OK"); b3.setObjectName("secondary" if rows or dup_rows else ""); b3.clicked.connect(self.accept); b.addWidget(b3); b.addStretch(); lay.addLayout(b)
+
+    def finish(self, act):
+        self.action = act; self.accept()
