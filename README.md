@@ -1,11 +1,18 @@
-# Archiveo 14.5
+# Archiveo 14.7
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.5.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.7.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 14.7 (29/12/2026)
+- **Documents déjà classés intacts** (Outils › « Documents déjà classés », activé par défaut) : les documents existants sont considérés comme justes ; un changement ne s'applique qu'aux prochains imports. Archiveo ne propose plus de relire les autres documents du style après une correction, de recalculer les durées après une modification de règle, ni (au démarrage) de ranger / renommer / réapprendre sur la bibliothèque existante. Vos actions explicites restent disponibles dans « Plus d'actions » et Outils.
+
+## Version 14.6 (29/12/2026)
+- **Points de restauration** : Archiveo copie la base AVANT chaque changement (Outils › « Points de restauration » : activer, intervalle, nombre de points, durée de la corbeille ; liste, création manuelle, suppression, restauration). Les fichiers déplacés, renommés ou supprimés sont journalisés ; les suppressions vont dans une corbeille Archiveo (60 jours). Restaurer un point (au prochain démarrage) remet la base ET les fichiers comme avant ; les documents importés depuis disparaissent de la base (leurs PDF restent dans la bibliothèque). Un point « avant restauration » permet de revenir en arrière.
+- **Types de documents** : « Plus d'actions › Corriger un champ › Le type... » (documents sélectionnés, avec option pour le style), renommage dans la fenêtre 🗂, onglet « Type à corriger » dans le contrôle des fiches de paie.
 
 ## Version 14.5 (29/12/2026)
 - **Contrôle des fiches de paie** (« Plus d'actions › Contrôler mes fiches de paie », ou Outils) : trois onglets. **Dates à corriger** : fiches datées autrement que le dernier jour du mois (cochées d'avance, correction sans risque), fiches dont le bulletin indique un autre mois (à vérifier, non cochées), dates absentes. **Mois manquants** : calculés après correction des dates. **Mois en double**. « Corriger les dates cochées » applique, recalcule la conservation, range et renomme les fichiers. Aucun apprentissage n'est créé par cette correction.

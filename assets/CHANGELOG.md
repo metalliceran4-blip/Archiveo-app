@@ -1,5 +1,11 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.7 (29/12/2026)
+- Documents déjà classés intacts (réglage activé par défaut, Outils › « Documents déjà classés ») : un changement ne s'applique qu'aux prochains imports. Plus de proposition de relire les documents du même style après une correction de date / valeur / client, ni de recalculer les durées après une modification de règle, ni d'offres au démarrage (ranger par année, apprendre sur les documents existants, renommer la bibliothèque, recalcul des durées). Les actions lancées volontairement (Relire un champ, Appliquer les règles, Recalculer, Regrouper les types, Contrôler mes fiches de paie, Renommer tous mes fichiers...) restent disponibles.
+## 14.6 (29/12/2026)
+- Points de restauration automatiques : avant chaque changement (import, correction, rangement, renommage, fusion, suppression, apprentissage...) une copie compressée de la base est faite (intervalle réglable, 0 = à chaque changement ; copie immédiate avant les opérations lourdes) ; rotation (40 récents + 1 par jour pendant 45 jours, points manuels conservés).
+- Restauration d'un point (Plus d'actions, Outils, tableau de bord) : base remise comme à ce moment ET fichiers déplacés / renommés / supprimés depuis remis à leur place (journal des déplacements + corbeille Archiveo 60 jours) ; appliquée au prochain démarrage ; réversible (point « avant restauration »).
+- Types : « Corriger un champ › Le type... » sur les documents sélectionnés (le style peut suivre) ; la fenêtre de regroupement permet aussi de RENOMMER un type (chaînes A→B→C gérées, boucles ignorées) ; le contrôle des fiches de paie propose les bulletins enregistrés sous un autre type (onglet « Type à corriger »).
 ## 14.5 (29/12/2026)
 - Contrôle des fiches de paie (« Plus d'actions » et Outils) : dates qui ne sont pas le dernier jour du mois (correction sûre, cochée d'avance), mois indiqué dans le bulletin différent de la date (à vérifier), dates absentes, mois manquants calculés APRÈS correction des dates, mois en double. Les dates cochées sont corrigées sans rien apprendre, la conservation est recalculée, les fichiers sont rangés et renommés ; copie de la base avant.
 ## 14.4 (29/12/2026)

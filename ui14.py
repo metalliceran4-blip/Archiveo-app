@@ -9,6 +9,8 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+import time
+
 import core
 import ged14
 from core import log, log_exception
@@ -303,14 +305,14 @@ class TypeMergeDialog(QDialog):
 
     def __init__(self, parent, db):
         super().__init__(parent); self.db, self.result = db, None
-        self.setWindowTitle("Regrouper des types de documents"); fit(self, 900, 640, 720, 460)
+        self.setWindowTitle("Regrouper ou renommer des types de documents"); fit(self, 900, 640, 720, 460)
         lay = QVBoxLayout(self)
-        lay.addWidget(label("Choisissez, pour chaque type à regrouper, le type qui doit le remplacer (colonne de droite). Les lignes surlignées sont des regroupements proposés : le type est un autre type suivi du nom de l'émetteur (ex. « Fiche de paie BUREAU 2000 SYSTEMS »). Les documents, les styles et ce que le logiciel a appris suivent ; les imports suivants utiliseront directement le type regroupé. Une copie de la base est faite avant.", "muted"))
+        lay.addWidget(label("Colonne de droite : choisissez le type qui doit remplacer le type de la ligne, ou TAPEZ un nouveau nom pour le renommer (ex. « Fiche de paie » → « Bulletin de salaire »). Les lignes surlignées sont des regroupements proposés : le type est un autre type suivi du nom de l'émetteur (ex. « Fiche de paie BUREAU 2000 SYSTEMS »). Les documents, les styles et ce que le logiciel a appris suivent ; les imports suivants utiliseront directement le type regroupé. Une copie de la base est faite avant.", "muted"))
         self.types = db.doc_type_counts(); sug = {s["alias"]: s["canonical"] for s in db.suggest_type_merges()}
-        self.t = table(["Type actuel", "Documents", "Regrouper dans"], [380, 90, 340]); self.combos = {}
+        self.t = table(["Type actuel", "Documents", "Regrouper dans / renommer en"], [380, 90, 340]); self.combos = {}
         for name, n in self.types:
             i = add_row(self.t, [name, n, ""], name)
-            cb = QComboBox(); cb.addItem("(ne pas regrouper)", None)
+            cb = QComboBox(); cb.setEditable(True); cb.addItem(self.NONE, None)
             for other, _ in self.types:
                 if other != name: cb.addItem(other, other)
             if name in sug and cb.findData(sug[name]) >= 0:
@@ -321,8 +323,14 @@ class TypeMergeDialog(QDialog):
         r = QHBoxLayout(); b1 = QPushButton("✔ Regrouper"); b1.clicked.connect(self.apply); b2 = QPushButton("Fermer"); b2.setObjectName("secondary"); b2.clicked.connect(self.reject)
         r.addWidget(b1); r.addWidget(b2); r.addStretch(); lay.addLayout(r)
 
+    NONE = "(ne pas regrouper)"
+
     def mapping(self):
-        return {name: cb.currentData() for name, cb in self.combos.items() if cb.currentData()}
+        out = {}
+        for name, cb in self.combos.items():
+            txt = (cb.currentText() or "").strip()
+            if txt and txt != self.NONE and txt != name: out[name] = txt
+        return out
 
     def apply(self):
         mp = self.mapping(); cnt = dict(self.types)
@@ -331,7 +339,7 @@ class TypeMergeDialog(QDialog):
         if QMessageBox.question(self, "Regrouper", f"Appliquer ces regroupements ?\n\n{txt}\n\nUne copie de la base est faite avant.") != QMessageBox.Yes: return
         try: self.result = self.db.merge_doc_types(mp)
         except Exception as e: log_exception("Regroupement de types"); QMessageBox.warning(self, "Regrouper", f"Regroupement impossible :\n{e}"); return
-        QMessageBox.information(self, "Regrouper", f"{self.result['documents']} document(s) et {self.result['styles']} style(s) regroupés.")
+        QMessageBox.information(self, "Regrouper", f"{self.result['documents']} document(s) et {self.result['styles']} style(s) mis à jour.")
         self.accept()
 
 
@@ -340,7 +348,7 @@ class PayslipAuditDialog(QDialog):
     """Fiches de paie : dates à remettre au dernier jour du mois, mois manquants, mois en double. Les corrections cochées sont appliquées sans apprentissage."""
 
     def __init__(self, parent, audit):
-        super().__init__(parent); self.audit, self.selected = audit, []
+        super().__init__(parent); self.audit, self.selected, self.retype = audit, [], []
         self.setWindowTitle("Contrôle des fiches de paie"); fit(self, 1100, 700, 860, 520)
         lay = QVBoxLayout(self); fx = audit["fixes"] + audit["no_date"]
         lay.addWidget(label(f"{audit['total']} fiche(s) de paie classée(s) examinée(s) : {len(audit['fixes']) + len(audit['no_date'])} date(s) à corriger, {sum(len(g['missing']) for g in audit['gaps'])} mois manquant(s), {len(audit['duplicates'])} mois en double.", "step"))
@@ -360,8 +368,16 @@ class PayslipAuditDialog(QDialog):
         td = table(["Émetteur", "Mois", "Fiches", "Documents", "Valeurs"], [200, 90, 70, 380, 200])
         for d_ in audit["duplicates"]: add_row(td, [d_["issuer"], d_["period"], len(d_["ids"]), " | ".join(d_["titles"]), " | ".join(str(a) for a in d_["amounts"])])
         tabs.addTab(td, f"Mois en double ({len(audit['duplicates'])})")
-        lay.addWidget(label("Les dates cochées passent à leur nouvelle valeur ; les fichiers sont rangés et renommés selon vos réglages. Aucune « correction de lecture » n'est apprise. Une copie de la base est faite avant. Les mois manquants et les doubles sont à traiter vous-même (importer le bulletin manquant, supprimer le doublon).", "muted"))
-        r = QHBoxLayout(); b1 = QPushButton("✔ Corriger les dates cochées"); b1.clicked.connect(self.apply); b2 = QPushButton("Cocher les sûres"); b2.setObjectName("secondary"); b2.clicked.connect(lambda: self.check(True))
+        self.tr = QTableWidget(0, 5); self.tr.setHorizontalHeaderLabels(["✔", "Document", "Émetteur", "Type actuel", "Type proposé"]); self.tr.setSelectionBehavior(QAbstractItemView.SelectRows); self.tr.verticalHeader().setVisible(False)
+        for j, w_ in enumerate((34, 380, 200, 140)): self.tr.setColumnWidth(j, w_)
+        self.tr.horizontalHeader().setStretchLastSection(True)
+        for f in audit.get("retype", []):
+            i = self.tr.rowCount(); self.tr.insertRow(i); chk = QTableWidgetItem(""); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable); chk.setCheckState(Qt.Unchecked); chk.setData(Qt.UserRole, f); self.tr.setItem(i, 0, chk)
+            for j, v in enumerate((f["title"], f["issuer"], f["old"], f["new"]), 1):
+                it = QTableWidgetItem(str(v)); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.tr.setItem(i, j, it)
+        tabs.addTab(self.tr, f"Type à corriger ({len(audit.get('retype', []))})")
+        lay.addWidget(label("Les dates et types cochés sont corrigés ; les fichiers sont rangés et renommés selon vos réglages. L'onglet « Type à corriger » propose les bulletins de paie enregistrés sous un autre type (rien n'est coché d'avance). Aucune « correction de lecture » n'est apprise. Une copie de la base est faite avant. Les mois manquants et les doubles sont à traiter vous-même (importer le bulletin manquant, supprimer le doublon).", "muted"))
+        r = QHBoxLayout(); b1 = QPushButton("✔ Appliquer les lignes cochées"); b1.clicked.connect(self.apply); b2 = QPushButton("Cocher les sûres"); b2.setObjectName("secondary"); b2.clicked.connect(lambda: self.check(True))
         b3 = QPushButton("Tout décocher"); b3.setObjectName("secondary"); b3.clicked.connect(lambda: self.check(False)); b4 = QPushButton("Fermer"); b4.setObjectName("secondary"); b4.clicked.connect(self.reject)
         for b in (b1, b2, b3, b4): r.addWidget(b)
         r.addStretch(); lay.addLayout(r)
@@ -372,5 +388,54 @@ class PayslipAuditDialog(QDialog):
 
     def apply(self):
         self.selected = [(self.t.item(i, 0).data(Qt.UserRole)["id"], self.t.item(i, 0).data(Qt.UserRole)["new"]) for i in range(self.t.rowCount()) if self.t.item(i, 0).checkState() == Qt.Checked and self.t.item(i, 0).data(Qt.UserRole)["new"]]
-        if not self.selected: QMessageBox.information(self, "Fiches de paie", "Aucune date cochée."); return
+        self.retype = [self.tr.item(i, 0).data(Qt.UserRole) for i in range(self.tr.rowCount()) if self.tr.item(i, 0).checkState() == Qt.Checked]
+        if not self.selected and not self.retype: QMessageBox.information(self, "Fiches de paie", "Aucune ligne cochée (dates ou types)."); return
         self.accept()
+
+
+# ---------------------------------------------------------------- points de restauration
+class RestorePointsDialog(QDialog):
+    KIND = {"auto": "automatique", "manuel": "manuel", "avant restauration": "avant restauration"}
+
+    def __init__(self, parent, db, restore_cb, open_folder):
+        super().__init__(parent); self.db, self.restore_cb, self.open_folder = db, restore_cb, open_folder
+        self.setWindowTitle("Points de restauration"); fit(self, 960, 620, 760, 440)
+        lay = QVBoxLayout(self)
+        lay.addWidget(label("Un point de restauration est une copie de la base (classement, types, dates, styles, apprentissage) faite AVANT un changement. Restaurer un point remet aussi à leur place les fichiers déplacés, renommés ou supprimés depuis (la corbeille d'Archiveo les garde 60 jours). Les documents importés depuis ce point disparaissent de la base (leurs PDF restent dans le dossier de la bibliothèque). La restauration s'applique au prochain démarrage et reste réversible : un point « avant restauration » est créé.", "muted"))
+        self.t = table(["Date", "Avant quel changement", "Type", "Documents", "Taille"], [150, 330, 140, 90, 90]); self.t.setSelectionMode(QAbstractItemView.SingleSelection); lay.addWidget(self.t, 1)
+        self.info = label("", "step"); lay.addWidget(self.info)
+        r = QHBoxLayout()
+        for txt, fn, sec in (("🕘 Restaurer ce point", self.restore, False), ("＋ Créer un point maintenant", self.create, True), ("🗑 Supprimer", self.delete, True), ("Ouvrir le dossier", lambda: self.open_folder(str(ged14.rp_dir())), True), ("Fermer", self.reject, True)):
+            b = QPushButton(txt); b.clicked.connect(fn)
+            if sec: b.setObjectName("secondary")
+            r.addWidget(b)
+        r.addStretch(); lay.addLayout(r); self.load()
+
+    def load(self):
+        self.t.setRowCount(0); self.pts = ged14.list_restore_points()
+        for p in self.pts:
+            add_row(self.t, [time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(p["t"])), p["label"], self.KIND.get(p.get("kind"), p.get("kind", "")), p.get("docs", ""), f"{p['size'] / 1048576:.1f} Mo"], p["path"])
+        tot = sum(p["size"] for p in self.pts)
+        self.info.setText(f"{len(self.pts)} point(s), {tot / 1048576:.1f} Mo" + (f" · le plus récent : {time.strftime('%d/%m/%Y %H:%M', time.localtime(self.pts[0]['t']))}" if self.pts else " · aucun point pour l'instant : le premier sera créé avant votre prochain changement"))
+
+    def current(self):
+        ids = selected_data(self.t)
+        return next((p for p in self.pts if ids and p["path"] == ids[0]), None)
+
+    def restore(self):
+        p = self.current()
+        if not p: QMessageBox.information(self, "Restauration", "Sélectionnez un point."); return
+        if self.restore_cb(p): self.accept()
+
+    def create(self):
+        from PySide6.QtWidgets import QInputDialog
+        txt, ok = QInputDialog.getText(self, "Nouveau point", "Nom du point (ex. « avant le grand ménage ») :")
+        if not ok: return
+        if self.db.restore_point(txt.strip() or "point manuel", kind="manuel") is None: QMessageBox.warning(self, "Point de restauration", "Le point n'a pas pu être créé (voir le journal).")
+        self.load()
+
+    def delete(self):
+        p = self.current()
+        if not p: return
+        if QMessageBox.question(self, "Supprimer", f"Supprimer le point « {p['label']} » du {time.strftime('%d/%m/%Y %H:%M', time.localtime(p['t']))} ?") == QMessageBox.Yes:
+            ged14.delete_restore_point(p["path"]); self.load()

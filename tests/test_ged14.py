@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tests Archiveo 14 : confiance et classement automatique, coherence, trous, historique / fusion / echange de styles, syntheses, export comptable, integrite, corpus."""
-import os, sys, json, tempfile, unittest, csv
+import os, sys, json, tempfile, unittest, csv, time
 from pathlib import Path
 from datetime import date
 
@@ -338,6 +338,14 @@ class TestTypes(unittest.TestCase):
         self.assertEqual(db.canon_type("Facture"), "Facture")
         self.assertEqual(db.merge_doc_types({"Facture": "Facture", "": "x"}), {"documents": 0, "styles": 0, "scopes": 0})
 
+    def test_chaines_renommage_et_boucles(self):
+        db = fresh()
+        for ty in ("Contrat PEL", "Contrat", "A", "B"): doc(db, ty, "X", ty, "2020-01-01", "")
+        res = db.merge_doc_types({"Contrat PEL": "Contrat", "Contrat": "Contrat de travail"})           # chaine : tout finit dans « Contrat de travail »
+        self.assertEqual(dict(db.doc_type_counts()), {"Contrat de travail": 2, "A": 1, "B": 1})
+        self.assertEqual(db.merge_doc_types({"A": "B", "B": "A"}), {"documents": 0, "styles": 0, "scopes": 0})  # boucle : ignorée, rien ne bouge
+        self.assertEqual(dict(db.doc_type_counts())["A"], 1)
+
 
 class TestFichesDePaie(unittest.TestCase):
     def setUp(self):
@@ -388,6 +396,104 @@ class TestFichesDePaie(unittest.TestCase):
         self.db.conn.execute("UPDATE documents SET doc_date='' WHERE id=?", (did,)); self.db.conn.commit()
         nd = self.db.payslip_audit()["no_date"]
         self.assertEqual([(x["id"], x["new"], x["safe"]) for x in nd], [(did, "2016-06-30", True)])
+
+
+class TestChangerLeType(unittest.TestCase):
+    def test_changer_le_type_et_retyper_les_bulletins(self):
+        db = fresh()
+        tid = db.save_template("Paie B2000", "Document", "Paie", "b2000", [], issuer_name="BUREAU 2000 SYSTEMS")
+        a = doc(db, "a", "BUREAU 2000 SYSTEMS", "Fiche de paie", "2017-01-31", "2 100,00", client="Jean")
+        b = doc(db, "b", "BUREAU 2000 SYSTEMS", "Document", "2017-02-28", "2 100,00", tid, client="Jean")
+        c_ = doc(db, "c", "EDF", "Document", "2017-02-28", "50,00")
+        db.conn.execute("UPDATE documents SET text=? WHERE id=?", ("BULLETIN DE PAIE\nPériode du 01/02/2017 au 28/02/2017", b))
+        db.conn.execute("UPDATE documents SET text=? WHERE id=?", ("Facture EDF", c_)); db.conn.commit()
+        rt = db.payslip_audit()["retype"]
+        self.assertEqual([(r["id"], r["old"], r["new"]) for r in rt], [(b, "Document", "Fiche de paie")])              # seul le bulletin mal typé est proposé
+        n0 = len(__import__("ged14").list_restore_points())
+        self.assertEqual(db.set_doc_type([b], "Fiche de paie", update_styles=True), 1)
+        self.assertEqual(db.conn.execute("SELECT doc_type FROM documents WHERE id=?", (b,)).fetchone()[0], "Fiche de paie")
+        self.assertEqual(db.template_get(tid)["doc_type"], "Fiche de paie")                                            # les prochains imports de ce style auront le bon type
+        self.assertEqual(db.conn.execute("SELECT doc_type FROM documents WHERE id=?", (c_,)).fetchone()[0], "Document")
+        self.assertEqual(db.set_doc_type([b], "Fiche de paie"), 0)                                                     # déjà de ce type
+        self.assertEqual(db.set_doc_type([], "x"), 0); self.assertEqual(db.set_doc_type([b], "  "), 0)
+        self.assertEqual(db.payslip_audit()["retype"], [])
+
+
+class TestPointsDeRestauration(unittest.TestCase):
+    def setUp(self):
+        import ged14, shutil as sh
+        self.g = ged14
+        for d in (ged14.rp_dir(), ged14.trash_dir()):
+            for f in d.iterdir():
+                if f.is_file(): f.unlink()
+        ged14._journal().unlink(missing_ok=True); ged14._marker().unlink(missing_ok=True); ged14._RP["last"] = None
+        ged14.configure_restore_points(True, 60, 3, 60)
+        self.db = fresh()
+
+    def tearDown(self):
+        self.g.configure_restore_points(True, 60, 40, 60)
+
+    def test_cadence_force_et_rotation(self):
+        g = self.g
+        self.assertTrue(self.db.restore_point("a"))
+        self.assertIsNone(self.db.restore_point("b"))                              # moins de 60 s apres : pas de nouveau point
+        self.assertIsNone(self.db.restore_point("c", force=True))                  # un point « force » vient d'etre fait il y a moins de 3 s : doublon evite
+        for k in range(5):
+            g._RP["last"] = 0.0; self.db.restore_point(f"p{k}", force=True); time.sleep(0.002)
+        pts = g.list_restore_points()
+        self.assertEqual(len(pts), 4)                                              # 3 derniers + le plus recent du jour pour les plus anciens
+        self.assertEqual(pts[0]["label"], "p4"); self.assertEqual(pts[0]["kind"], "auto")
+        self.db.restore_point("a la main", kind="manuel")
+        for k in range(4):
+            g._RP["last"] = 0.0; self.db.restore_point(f"q{k}", force=True); time.sleep(0.002)
+        self.assertIn("a la main", [p["label"] for p in g.list_restore_points()])  # un point manuel n'est jamais purge
+
+    def test_un_changement_cree_un_point(self):
+        g = self.g; g.configure_restore_points(True, 0, 40, 60)                    # 0 = a chaque changement
+        did = doc(self.db, "x", "EDF", "Facture", "2026-01-01", "10,00")
+        n0 = len(g.list_restore_points()); time.sleep(0.01)
+        self.db.correct_doc_field(did, "amount", "20,00")
+        self.assertEqual(len(g.list_restore_points()), n0 + 1)
+        self.assertIn("correction d'un champ", [p["label"] for p in g.list_restore_points()])
+
+    def test_restauration_base_et_fichiers_puis_retour(self):
+        g = self.g; g.configure_restore_points(True, 60, 40, 60)
+        lib = K.DIRS["lib"]; (lib / "Factures" / "2020").mkdir(parents=True, exist_ok=True)
+        a, z = lib / "Factures" / "2020" / "a.pdf", lib / "Factures" / "2020" / "z.pdf"
+        a.write_bytes(b"%PDF-A"); z.write_bytes(b"%PDF-Z")
+        did = doc(self.db, "a", "EDF", "Facture", "2020-01-01", "10,00", path=str(a))
+        P = self.db.restore_point("avant les changements", kind="manuel"); time.sleep(0.02)
+        b = lib / "Autre" / "2020" / "b.pdf"
+        moved = K.safe_move(a, b)                                                   # rangement : journalise
+        self.db.conn.execute("UPDATE documents SET amount='99,00', stored_path=? WHERE id=?", (str(moved), did)); self.db.conn.commit()
+        self.assertTrue(K.safe_unlink(z))                                           # suppression : corbeille
+        self.assertFalse(z.exists()); self.assertEqual(len(list(g.trash_dir().iterdir())), 1)
+        g.schedule_restore(P); self.db.conn.close(); time.sleep(0.02)
+        res = g.apply_pending_restore()
+        self.assertTrue(res["ok"]); self.assertEqual((res["restored"], res["missing"]), (2, 0))
+        db2 = K.Database()
+        r = db2.conn.execute("SELECT amount, stored_path FROM documents WHERE id=?", (did,)).fetchone()
+        self.assertEqual((r["amount"], r["stored_path"]), ("10,00", str(a)))
+        self.assertTrue(a.exists() and z.exists() and not b.exists())               # fichiers revenus ou ils etaient (renommage et suppression defaits)
+        self.assertEqual(g.pop_restore_result()["ok"], True); self.assertIsNone(g.pop_restore_result())
+        back = next(p for p in g.list_restore_points() if p["kind"] == "avant restauration")
+        time.sleep(0.02)
+        g.schedule_restore(back["path"]); db2.conn.close(); time.sleep(0.02)        # on revient a l'etat d'avant la restauration
+        res2 = g.apply_pending_restore(); self.assertTrue(res2["ok"]); self.assertEqual(res2["restored"], 2)
+        db3 = K.Database()
+        r = db3.conn.execute("SELECT amount, stored_path FROM documents WHERE id=?", (did,)).fetchone()
+        self.assertEqual((r["amount"], r["stored_path"]), ("99,00", str(b)))
+        self.assertTrue(b.exists() and not a.exists() and not z.exists())
+
+    def test_point_introuvable_et_corbeille(self):
+        g = self.g
+        with self.assertRaises(ValueError): g.schedule_restore("/nulle/part.db.gz")
+        lib = K.DIRS["lib"]; (lib / "T").mkdir(parents=True, exist_ok=True); f = lib / "T" / "old.pdf"; f.write_bytes(b"%PDF")
+        K.safe_unlink(f); only = next(g.trash_dir().iterdir())
+        old = g.trash_dir() / ("1000_" + only.name.split("_", 1)[1]); only.rename(old)
+        self.assertEqual(g.purge_trash(30), 1)                                       # plus vieux que 30 jours : efface
+        tmpf = Path(_TMP) / "hors_archive.txt"; tmpf.write_text("x"); self.assertTrue(K.safe_unlink(tmpf)); self.assertFalse(tmpf.exists())
+        self.assertEqual(len(list(g.trash_dir().iterdir())), 0)                     # hors archive : suppression normale, pas de corbeille
 
 
 def calendar_end(y, m):

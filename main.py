@@ -3317,7 +3317,7 @@ class MainWindow(QMainWindow):
         try: core.purge_undeletable()
         except Exception: pass
         self.settings = QSettings(str(DIRS["config"] / "archiveo.ini"), QSettings.IniFormat)
-        self.apply_core_settings()
+        self.apply_rp_settings(); self.apply_core_settings()
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}"); self.setWindowIcon(QIcon(resource_path("assets/icon.ico"))); fit_screen(self, 1380, 820)
         if not self.settings.value("user"):
             n, ok = QInputDialog.getText(self, "Bienvenue", "Votre prénom :")
@@ -3335,7 +3335,7 @@ class MainWindow(QMainWindow):
         self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0)
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
-        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
+        QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt)
         self.watch_seen = set(json.loads(str(self.settings.value("watch_seen", "[]")) or "[]"))
         self.watch_timer = QTimer(self); self.watch_timer.setInterval(30000); self.watch_timer.timeout.connect(self.watch_tick); self.watch_timer.start()
         log(f"Fenetre principale prete en {time.time() - self._t_start:.1f} s ({self.db.stats()['total']} document(s))")
@@ -3441,7 +3441,7 @@ class MainWindow(QMainWindow):
 
     def offer_year_layout(self):
         """Une seule fois : propose de ranger la bibliotheque existante par annee."""
-        if str(self.settings.value("layout_v2_done", "false")).lower() == "true": return
+        if self.freeze_existing() or str(self.settings.value("layout_v2_done", "false")).lower() == "true": return
         try: n = self.db.misplaced_count()
         except Exception: log_exception("Controle du rangement"); return
         self.settings.setValue("layout_v2_done", "true")
@@ -3497,7 +3497,7 @@ class MainWindow(QMainWindow):
 
     def offer_rename_library(self):
         """Une seule fois : propose de renommer les fichiers existants d'apres le modele."""
-        if str(self.settings.value("rename_v1", "false")).lower() == "true": return
+        if self.freeze_existing() or str(self.settings.value("rename_v1", "false")).lower() == "true": return
         try: n = len(self.db.plan_renames())
         except Exception: log_exception("Offre de renommage"); return
         self.settings.setValue("rename_v1", "true")
@@ -3528,7 +3528,7 @@ class MainWindow(QMainWindow):
 
     def offer_learn_positions(self):
         """Une seule fois : propose d'apprendre l'emplacement des valeurs finales depuis les documents deja classes."""
-        if str(self.settings.value("learn_pos_v1", "false")).lower() == "true": return
+        if self.freeze_existing() or str(self.settings.value("learn_pos_v1", "false")).lower() == "true": return
         try:
             n = self.db.conn.execute("SELECT COUNT(*) FROM documents WHERE status='classé' AND COALESCE(amount,'')<>''").fetchone()[0]
             if n < 3 or self.db.learned_summary()["emplacements"]: return
@@ -3623,7 +3623,7 @@ class MainWindow(QMainWindow):
         mini("v14_rel_n", "v14_rel_t", "Styles fiables", "Fiabilité des styles…", self.reliability_ui)
         g.addLayout(v14)
         cn = card(); vn = QVBoxLayout(cn); hn = QHBoxLayout(); hn.addWidget(label("Fiches de paie : net par mois (12 derniers mois)", "h2")); hn.addStretch()
-        for txt_, fn_ in (("📈 Synthèse mensuelle…", self.show_summary), ("🛡 Contrôler l'intégrité…", self.open_integrity)):
+        for txt_, fn_ in (("📈 Synthèse mensuelle…", self.show_summary), ("🛡 Contrôler l'intégrité…", self.open_integrity), ("🕘 Points de restauration…", self.restore_points_ui)):
             b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.clicked.connect(fn_); hn.addWidget(b_)
         vn.addLayout(hn); self.v14_chart = BarChart(); vn.addWidget(self.v14_chart); self.v14_integ = label("", "muted"); vn.addWidget(self.v14_integ); g.addWidget(cn)
         qa = card(); ql = QVBoxLayout(qa); row = QHBoxLayout()
@@ -3686,11 +3686,11 @@ class MainWindow(QMainWindow):
         bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
         for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Changer de style...", self.apply_style_selected),
                           ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending),
-                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui), ("📋  Contrôler mes fiches de paie...", self.payslip_audit_ui)):
+                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui), ("📋  Contrôler mes fiches de paie...", self.payslip_audit_ui), ("🕘  Points de restauration...", self.restore_points_ui)):
             menu.addAction(lab_, fn_)
         for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
                                                           ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect))),
-                                 ("🧠  Corriger un champ", (("La date...", self.correct_date), ("La valeur finale...", lambda: self.correct_field("amount")), ("Le client...", lambda: self.correct_field("client")), ("Le numéro...", lambda: self.correct_field("number")), ("L'émetteur...", lambda: self.correct_field("issuer")))),
+                                 ("🧠  Corriger un champ", (("Le type...", self.change_type_selected), ("La date...", self.correct_date), ("La valeur finale...", lambda: self.correct_field("amount")), ("Le client...", lambda: self.correct_field("client")), ("Le numéro...", lambda: self.correct_field("number")), ("L'émetteur...", lambda: self.correct_field("issuer")))),
                                  ("📤  Exporter", (("La sélection...", self.export_selection), ("La liste (Excel)...", self.export_list), ("Export comptable (CSV)...", self.export_accounting)))):
             sub = menu.addMenu(title_)
             for lab_, fn_ in entries_: sub.addAction(lab_, fn_)
@@ -3943,7 +3943,7 @@ class MainWindow(QMainWindow):
 
     def _after_rule_change(self, rule_id):
         n = self.db.rule_usage().get(rule_id, 0)
-        if n and QMessageBox.question(self, "Durées de conservation", f"{n} document(s) utilisent cette règle.\nRecalculer leur date « Conserver jusqu'au » avec la durée actuelle ?\n(Vous pourrez annuler ce recalcul. Les dates fixées à la main sont conservées.)") == QMessageBox.Yes:
+        if n and not self.freeze_existing() and QMessageBox.question(self, "Durées de conservation", f"{n} document(s) utilisent cette règle.\nRecalculer leur date « Conserver jusqu'au » avec la durée actuelle ?\n(Vous pourrez annuler ce recalcul. Les dates fixées à la main sont conservées.)") == QMessageBox.Yes:
             res = self.db.recompute_retention(False, only_rule=rule_id); self.db.log_action("conservation", None, f"Règle {rule_id} : {res['date_changee']} date(s) recalculée(s)")
             QMessageBox.information(self, "Durées de conservation", f"{res['date_changee']} date(s) modifiée(s) sur {res['documents']} document(s).")
         self.refresh()
@@ -4265,7 +4265,7 @@ class MainWindow(QMainWindow):
 
     def retention_fix_prompt(self):
         try:
-            if str(self.settings.value("retention_fix_9_4_1", "")) == "done" or self.db.stats()["total"] == 0: return
+            if self.freeze_existing() or str(self.settings.value("retention_fix_9_4_1", "")) == "done" or self.db.stats()["total"] == 0: return
             self.settings.setValue("retention_fix_9_4_1", "done")
             if QMessageBox.question(self, "Durées de conservation corrigées", "La détection de la règle de conservation a été corrigée : un relevé de compte qui cite, par exemple, une « taxe foncière » ou un « impôt sur le revenu » n'est plus classé par erreur dans cette catégorie (il est conservé 5 ans).\n\nRecalculer maintenant les dates de vos documents déjà archivés ?") == QMessageBox.Yes:
                 self.recompute_retention_quiet()
@@ -4890,6 +4890,23 @@ class MainWindow(QMainWindow):
         v0.addWidget(label(f"Compilation du {fr_date(core.BUILD_DATE)}  ·  Python {sys.version.split()[0]}  ·  PyMuPDF {getattr(core.fitz, 'VersionBind', '?') if core.fitz else 'absent'}\nDonnées : {core.data_root()}", "muted"))
         rv = QHBoxLayout(); bv = QPushButton("Historique des versions"); bv.setObjectName("secondary"); bv.clicked.connect(self.show_changelog); bc = QPushButton("Copier le numéro de version"); bc.setObjectName("secondary")
         bc.clicked.connect(lambda: (QApplication.clipboard().setText(f"{APP_NAME} {APP_VERSION} ({core.BUILD_DATE})"), self.statusBar().showMessage("Numéro de version copié.", 3000))); bf = QPushButton("🧪 Contrôle de fiabilité de la lecture"); bf.setObjectName("secondary"); bf.clicked.connect(self.reliability_check); rv.addWidget(bv); rv.addWidget(bc); rv.addWidget(bf); rv.addStretch(); v0.addLayout(rv); l.addWidget(c0)
+        cfz = card(); vfz = QVBoxLayout(cfz); vfz.addWidget(label("Documents déjà classés", "h2"))
+        vfz.addWidget(label("Les documents déjà classés sont considérés comme justes : un changement (apprentissage après une correction, règle de conservation, style, modèle de nom...) ne s'applique qu'aux PROCHAINS imports, et Archiveo ne propose plus de relire, recalculer, ranger ou renommer vos documents existants au démarrage ou après une correction. Les actions que vous lancez vous-même (Plus d'actions › Relire un champ, Appliquer les règles, Recalculer les durées, Regrouper les types, Contrôler mes fiches de paie, Renommer tous mes fichiers...) restent disponibles.", "muted"))
+        self.frz_cb = QCheckBox("Ne jamais modifier automatiquement les documents déjà classés"); self.frz_cb.setChecked(self.freeze_existing()); self.frz_cb.toggled.connect(lambda v: self.settings.setValue("existing_frozen", "true" if v else "false")); vfz.addWidget(self.frz_cb); l.addWidget(cfz)
+        crp = card(); vrp = QVBoxLayout(crp); vrp.addWidget(label("Points de restauration (avant chaque changement)", "h2"))
+        vrp.addWidget(label("Avant un changement (import, correction, rangement, fusion, suppression...), Archiveo garde une copie de la base ; les fichiers déplacés, renommés ou supprimés sont aussi mémorisés (les suppressions vont dans une corbeille Archiveo). Un point restauré remet tout comme avant.", "muted"))
+        self.rp_cb = QCheckBox("Créer des points de restauration automatiquement"); self.rp_cb.setChecked(str(self.settings.value("rp_on", "true")).lower() == "true"); self.rp_cb.toggled.connect(lambda v: (self.settings.setValue("rp_on", "true" if v else "false"), self.apply_rp_settings())); vrp.addWidget(self.rp_cb)
+        def rp_row(text, lo, hi, key, default, special=None):
+            rw = QHBoxLayout(); lb = label(text, "muted"); lb.setWordWrap(False); lb.setMinimumWidth(430); rw.addWidget(lb); sp = QSpinBox(); sp.setRange(lo, hi)
+            if special: sp.setSpecialValueText(special)
+            sp.setValue(int(self.settings.value(key, default))); sp.valueChanged.connect(lambda v: (self.settings.setValue(key, v), self.apply_rp_settings())); rw.addWidget(sp); rw.addStretch(); vrp.addLayout(rw)
+        rp_row("Intervalle minimum entre deux points (secondes)", 0, 3600, "rp_gap", 60, "à chaque changement")
+        rp_row("Nombre de points récents conservés", 3, 200, "rp_max", 40)
+        rp_row("Durée de conservation de la corbeille (jours)", 7, 365, "rp_trash", 60)
+        rrp = QHBoxLayout()
+        for txt_, fn_ in (("🕘 Points de restauration...", self.restore_points_ui), ("＋ Créer un point maintenant", self.create_restore_point)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setMinimumHeight(34); b_.clicked.connect(fn_); rrp.addWidget(b_)
+        rrp.addStretch(); vrp.addLayout(rrp); l.addWidget(crp)
         c14 = card(); v14 = QVBoxLayout(c14); v14.addWidget(label("Classement automatique et contrôles (version 14)", "h2"))
         v14.addWidget(label("Un document dont le style est reconnu et dont TOUS les champs ont été lus justes plusieurs fois d'affilée est classé sans fenêtre de validation. Il reste dans « Classés automatiquement » (tableau de bord) jusqu'à ce que vous le confirmiez ; une correction ultérieure fait retomber la confiance du champ. Une incohérence (net supérieur au brut, HT + TVA différent du TTC, date future) ou un doublon possible renvoie toujours en validation. Désactivé par défaut.", "muted"))
         self.auto_cb = QCheckBox("Classer automatiquement les documents sûrs"); self.auto_cb.setChecked(str(self.settings.value("auto_on", "false")).lower() == "true")
@@ -5178,9 +5195,9 @@ class MainWindow(QMainWindow):
         if dlg.picked and d["template_id"]:                              # selection a la main = reference : zone « date » du style remplacee, sans question
             self.db.set_zone(d["template_id"], "date", dlg.picked[0], dlg.picked[1], "Date"); self.statusBar().showMessage("Zone « date » du style mise à jour d'après votre sélection.", 6000)
         self.refresh()
-        if similar and QMessageBox.question(self, "Apprentissage", f"Date corrigée : {fr_date(dlg.result_iso)}.\nArchiveo a appris le libellé de cette date pour ce style / cet émetteur.\n\n{len(similar)} autre(s) document(s) du même style ou émetteur : les relire avec ce nouvel apprentissage ?") == QMessageBox.Yes:
+        if self.ask_relire_similaires(similar, "Apprentissage", f"Date corrigée : {fr_date(dlg.result_iso)}.\nArchiveo a appris le libellé de cette date pour ce style / cet émetteur.\n\n{len(similar)} autre(s) document(s) du même style ou émetteur : les relire avec ce nouvel apprentissage ?"):
             self.confirm_redetect(similar, False, "documents du même style / émetteur auraient une autre date avec ce que vous venez d'apprendre")
-        elif not similar: QMessageBox.information(self, "Apprentissage", f"Date corrigée : {fr_date(dlg.result_iso)}. Le libellé est appris pour les prochains documents.")
+        elif not similar or self.freeze_existing(): self.statusBar().showMessage(f"Date corrigée : {fr_date(dlg.result_iso)}. Le libellé est appris pour les prochains documents" + (f" ; les {len(similar)} autre(s) documents du même style ne sont pas modifiés." if similar else "."), 9000)
 
     def fix_fields(self, field):
         """Relit la valeur finale ou le client des documents selectionnes (ou de ceux qui n'en ont pas) avec la lecture tolerante et les libelles appris."""
@@ -5224,9 +5241,9 @@ class MainWindow(QMainWindow):
         elif dlg.picked and d["template_id"]:
             self.db.set_zone(d["template_id"], zf, dlg.picked[0], dlg.picked[1], zf.capitalize()); self.statusBar().showMessage(f"Zone « {zf} » du style mise à jour d'après votre sélection.", 6000)
         self.refresh()
-        if similar and QMessageBox.question(self, "Apprentissage", f"Correction enregistrée ({nom}) : {dlg.result_value}.\nArchiveo a appris le libellé pour ce style / cet émetteur.\n\n{len(similar)} autre(s) document(s) du même style ou émetteur : les relire avec ce nouvel apprentissage ?") == QMessageBox.Yes:
+        if self.ask_relire_similaires(similar, "Apprentissage", f"Correction enregistrée ({nom}) : {dlg.result_value}.\nArchiveo a appris le libellé pour ce style / cet émetteur.\n\n{len(similar)} autre(s) document(s) du même style ou émetteur : les relire avec ce nouvel apprentissage ?"):
             self.confirm_redetect_field(field, similar, False)
-        elif not similar: QMessageBox.information(self, "Apprentissage", f"Correction enregistrée ({nom}) : {dlg.result_value}. Le libellé est appris pour les prochains documents.")
+        elif not similar or self.freeze_existing(): self.statusBar().showMessage(f"Correction enregistrée ({nom}) : {dlg.result_value}. Le libellé est appris pour les prochains documents" + (f" ; les {len(similar)} autre(s) documents du même style ne sont pas modifiés." if similar else "."), 9000)
 
     def open_learning(self):
         LearningDialog(self, self.db).exec()
@@ -5605,6 +5622,59 @@ class MainWindow(QMainWindow):
         last = self.db.meta_get("integrity_last"); pb = self.db.meta_get("integrity_problems", "0")
         self.v14_integ.setText("Intégrité de l'archive : " + (f"dernier contrôle le {fr_date(last[:10])}" + (f" · ⚠ {pb} problème(s)" if str(pb) not in ("", "0") else " · ✔ aucun problème") if last else "jamais contrôlée"))
 
+    def apply_rp_settings(self):
+        try: ged14.configure_restore_points(str(self.settings.value("rp_on", "true")).lower() == "true", int(self.settings.value("rp_gap", 60)), int(self.settings.value("rp_max", 40)), int(self.settings.value("rp_trash", 60)))
+        except Exception: log_exception("Reglages des points de restauration")
+
+    def freeze_existing(self):
+        """Réglage « documents existants intacts » (activé par défaut) : un changement (apprentissage, règle, style...) ne s'applique qu'aux prochains imports ; aucune relecture ni aucun recalcul des documents déjà classés n'est proposé."""
+        return str(self.settings.value("existing_frozen", "true")).lower() == "true"
+
+    def ask_relire_similaires(self, similar, titre, intro):
+        if not similar or self.freeze_existing(): return False
+        return QMessageBox.question(self, titre, intro) == QMessageBox.Yes
+
+    def restore_points_ui(self):
+        self.release_previews(); ui14.RestorePointsDialog(self, self.db, self.restore_point_apply, lambda p: open_path(p)).exec()
+
+    def create_restore_point(self):
+        txt, ok = QInputDialog.getText(self, "Nouveau point de restauration", "Nom du point (ex. « avant le grand ménage ») :")
+        if not ok: return
+        self.statusBar().showMessage("Point de restauration créé." if self.db.restore_point(txt.strip() or "point manuel", kind="manuel") else "Le point n'a pas pu être créé (voir le journal).", 6000)
+
+    def restore_point_apply(self, p):
+        """Programme la restauration d'un point ; elle s'applique au prochain démarrage (avant l'ouverture de la base)."""
+        when = datetime.datetime.fromtimestamp(p["t"]).strftime("%d/%m/%Y à %H:%M")
+        if QMessageBox.question(self, "Restaurer ce point", f"Remettre Archiveo dans l'état d'avant « {p['label']} » ({when}) ?\n\n• la base est remise comme à ce moment ;\n• les fichiers déplacés, renommés ou supprimés depuis sont remis à leur place ;\n• les documents importés depuis disparaissent de la base (leurs PDF restent dans la bibliothèque) ;\n• les changements faits depuis sont perdus, mais un point « avant restauration » est créé : vous pourrez revenir en arrière.\n\nArchiveo va se fermer ; relancez-le pour terminer.") != QMessageBox.Yes: return False
+        try: ged14.schedule_restore(p["path"])
+        except Exception as e: log_exception("Programmation de la restauration"); QMessageBox.warning(self, "Restauration", str(e)); return False
+        QMessageBox.information(self, "Restauration programmée", "Archiveo va se fermer. Relancez-le : la restauration s'appliquera au démarrage.")
+        QTimer.singleShot(200, QApplication.instance().quit); return True
+
+    def show_restore_result(self):
+        r = ged14.pop_restore_result()
+        if not r: return
+        if r.get("ok"):
+            QMessageBox.information(self, "Point de restauration appliqué", f"Archiveo est revenu à l'état d'avant « {r.get('label', '')} » ({datetime.datetime.fromtimestamp(r['t']).strftime('%d/%m/%Y %H:%M')}).\n\nFichiers remis à leur place : {r.get('restored', 0)}\nFichiers introuvables (corbeille purgée ?) : {r.get('missing', 0)}\n\nPour revenir en arrière : Points de restauration › « avant restauration ».")
+        else: QMessageBox.warning(self, "Restauration", r.get("error") or "La restauration n'a pas pu être appliquée (voir le journal).")
+        self.refresh()
+
+    def change_type_selected(self):
+        """Change le type des documents sélectionnés (ex. « Document » → « Fiche de paie ») ; peut aussi corriger le type du style pour les prochains imports ; les fichiers suivent."""
+        rows = [r for r in self.selected_rows() if r]
+        if not rows: QMessageBox.information(self, "Type", "Sélectionnez d'abord un ou plusieurs documents (Ctrl ou Maj + clic)."); return
+        types = [t for t, _ in self.db.doc_type_counts()]; cur = rows[0]["doc_type"] or ""
+        new, ok = QInputDialog.getItem(self, "Changer le type", f"Nouveau type pour {len(rows)} document(s) (choisissez ou tapez un nouveau nom) :", types, types.index(cur) if cur in types else 0, True)
+        new = (new or "").strip()
+        if not ok or not new: return
+        tpls = sorted({r["template_id"] for r in rows if r["template_id"]})
+        upd = bool(tpls) and QMessageBox.question(self, "Style", f"Les prochains documents de ce style ({len(tpls)} style(s)) doivent-ils aussi recevoir le type « {new} » ?") == QMessageBox.Yes
+        ids = [r["id"] for r in rows]; self.release_previews(); n = self.db.set_doc_type(ids, new, update_styles=upd)
+        try: self.db.relocate_documents(ids)
+        except Exception: log_exception("Rangement apres changement de type")
+        self.auto_rename(ids); self.refresh()
+        QMessageBox.information(self, "Type", f"{n} document(s) passé(s) en « {new} » ; fichiers rangés et renommés selon vos réglages.")
+
     def payslip_audit_ui(self):
         """Fiches de paie : présence (mois manquants, doublons) et date = dernier jour du mois ; corrections cochées appliquées, fichiers rangés et renommés."""
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -5614,11 +5684,15 @@ class MainWindow(QMainWindow):
         if not audit["total"]: QMessageBox.information(self, "Fiches de paie", "Aucune fiche de paie classée."); return
         self.release_previews(); d = ui14.PayslipAuditDialog(self, audit)
         if d.exec() != QDialog.Accepted or not d.selected: return
-        ids = self.db.apply_payslip_fixes(d.selected)
-        try: self.db.relocate_documents(ids)
-        except Exception: log_exception("Rangement apres correction des dates de paie")
-        self.auto_rename(ids); self.refresh()
-        QMessageBox.information(self, "Fiches de paie", f"{len(ids)} date(s) corrigée(s) ; fichiers rangés et renommés selon vos réglages.")
+        ids = self.db.apply_payslip_fixes(d.selected) if d.selected else []
+        typed = []
+        for new_type in {r_["new"] for r_ in d.retype}:
+            grp = [r_["id"] for r_ in d.retype if r_["new"] == new_type]; self.db.set_doc_type(grp, new_type, update_styles=True); typed += grp
+        allids = list(dict.fromkeys(ids + typed))
+        try: self.db.relocate_documents(allids)
+        except Exception: log_exception("Rangement apres correction des fiches de paie")
+        self.auto_rename(allids); self.refresh()
+        QMessageBox.information(self, "Fiches de paie", f"{len(ids)} date(s) et {len(typed)} type(s) corrigé(s) ; fichiers rangés et renommés selon vos réglages.")
 
     def merge_types_ui(self):
         self.release_previews(); d = ui14.TypeMergeDialog(self, self.db)

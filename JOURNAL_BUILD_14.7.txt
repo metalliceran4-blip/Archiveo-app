@@ -1,4 +1,4 @@
-Journal de build 14.5 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 14.7 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -255,3 +255,12 @@ Journal de build 14.5 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 14.5 ===
 [OK] controle des fiches de paie : dernier jour du mois (sur), periode lue dans le texte (a verifier), dates absentes, trous apres correction, doublons, application sans apprentissage, conservation recalculee ; 122 tests ; fenetre construite (interface simulee)
 [NON EXECUTE] vos vraies fiches de paie, Qt reel, relocate_documents / rename_documents sur fichiers reels
+
+=== 14.6 ===
+[OK] points de restauration : cadence, force, rotation, points manuels, declenchement par un changement, restauration complete base + fichiers (renommage, corbeille) puis retour au point « avant restauration », purge de la corbeille ; changement de type, retypage des bulletins, chaines de renommage ; 128 tests ; dialogues construits (interface simulee)
+[NON EXECUTE] Qt reel, Windows (fichiers verrouilles, antivirus), vraie archive volumineuse
+[LIMITE] les documents importes apres un point ne sont pas retires de la bibliotheque (leurs PDF restent), les fichiers purges de la corbeille ne reviennent pas
+
+=== 14.7 ===
+[OK] reglage « documents existants intacts » (defaut actif) : pas de relecture des similaires apres correction, pas de recalcul apres modification de regle, offres de demarrage inhibees ; degel -> comportement precedent (interface simulee) ; 128 tests
+[NON EXECUTE] Qt reel

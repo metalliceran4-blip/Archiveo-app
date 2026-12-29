@@ -6,7 +6,7 @@
 - syntheses mensuelles, export comptable ;
 - controle d'integrite de l'archive, export d'un corpus de test.
 Ce module s'ajoute a core.Database (import en fin de core.py)."""
-import base64, calendar, csv, hashlib, json, re, shutil
+import base64, calendar, csv, gzip, hashlib, json, os, re, shutil, sqlite3, threading, time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -40,9 +40,14 @@ _orig_init = core.Database.__init__
 
 
 def _init_with_schema(self, *a, **k):
+    try:
+        apply_pending_restore()
+    except Exception:
+        log_exception("Application du point de restauration")
     _orig_init(self, *a, **k)
     try:
         self._g14_schema()
+        purge_trash()
     except Exception:
         log_exception("Schema Archiveo 14")
 
@@ -888,6 +893,14 @@ def canon_type(self, t):
 def merge_doc_types(self, mapping):
     """Regroupe des types : {ancien: nouveau}. Met a jour documents, styles et emplacements appris par emetteur + type, et memorise l'equivalence pour les imports suivants. Instantane de la base avant."""
     mapping = {a: b for a, b in (mapping or {}).items() if a and b and a != b}
+    resolved = {}
+    for a_, b_ in mapping.items():                                      # chaines (A -> B et B -> C) : A va directement dans C ; les boucles sont ignorees
+        seen, cur = {a_}, b_
+        while cur in mapping and cur not in seen:
+            seen.add(cur); cur = mapping[cur]
+        if cur not in seen and cur != a_:
+            resolved[a_] = cur
+    mapping = resolved
     if not mapping:
         return {"documents": 0, "styles": 0, "scopes": 0}
     self.snapshot("avant regroupement de types de documents")
@@ -985,6 +998,15 @@ def payslip_audit(self):
             first = next(iter(per_month.values()))[0]
             out["gaps"].append({"issuer": first["issuer"], "doc_type": "Fiche de paie", "client": first.get("client", ""), "n": len(idx), "first": _mlabel(idx[0]), "last": _mlabel(idx[-1]), "missing": [_mlabel(i) for i in miss]})
     out["gaps"].sort(key=lambda x: (-len(x["missing"]), x["issuer"]))
+    # bulletins de paie enregistres sous un autre type (« Document »...) : proposes a retyper
+    kinds = {}
+    for r in rows:
+        kinds[r["doc_type"]] = kinds.get(r["doc_type"], 0) + 1
+    paie_type = max(kinds, key=kinds.get) if kinds else "Fiche de paie"
+    out["retype"] = []
+    for r in self.conn.execute("SELECT id, title, issuer, doc_type, doc_date FROM documents WHERE status='classé' AND (lower(substr(text,1,900)) LIKE '%bulletin de paie%' OR lower(substr(text,1,900)) LIKE '%bulletin de salaire%')"):
+        if not is_payslip(r["doc_type"]):
+            out["retype"].append({"id": r["id"], "title": r["title"], "issuer": r["issuer"], "old": r["doc_type"] or "(vide)", "new": paie_type, "date": r["doc_date"] or ""})
     out["duplicates"].sort(key=lambda x: (x["issuer"], x["period"])); out["fixes"].sort(key=lambda x: (not x["safe"], x["old"]))
     return out
 
@@ -1011,3 +1033,335 @@ def apply_payslip_fixes(self, fixes):
         done.append(i)
     self.conn.commit()
     return done
+
+
+# ================================================================== 10. POINTS DE RESTAURATION (base + deplacements / suppressions de fichiers)
+RP_CONFIG = {"enabled": True, "gap": 60, "max": 40, "trash_days": 60}
+_RP = {"last": None, "busy": False}
+_MOVE = threading.local()
+
+
+def configure_restore_points(enabled=True, gap=60, max_points=40, trash_days=60):
+    RP_CONFIG.update(enabled=bool(enabled), gap=max(0, int(gap)), max=max(3, int(max_points)), trash_days=max(7, int(trash_days)))
+
+
+def rp_dir():
+    d = core.DIRS["backup"] / "_Points_de_restauration"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def trash_dir():
+    d = core.DIRS["backup"] / "_Corbeille"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _journal():
+    return core.DIRS["base"] / "mouvements_fichiers.jsonl"
+
+
+def _marker():
+    return core.DIRS["base"] / "restauration_en_attente.json"
+
+
+def _result_file():
+    return core.DIRS["base"] / "restauration_resultat.json"
+
+
+def _under(p, roots):
+    try:
+        rp = Path(p).resolve()
+        return any(r in rp.parents for r in roots)
+    except OSError:
+        return False
+
+
+def _roots():
+    return [core.DIRS["lib"].resolve(), core.DIRS["orig"].resolve()]
+
+
+def _log_move(src, dst):
+    try:
+        with open(_journal(), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.time(), "src": str(src), "dst": str(dst)}, ensure_ascii=False) + "\n")
+    except OSError:
+        log_exception("Journal des deplacements")
+
+
+_orig_safe_move, _orig_safe_unlink = core.safe_move, core.safe_unlink
+
+
+def _safe_move(src, dst, *a, **k):
+    """Deplace un fichier ; si le fichier source est dans l'archive (ou la corbeille), le deplacement est inscrit au journal : un point de restauration pourra le defaire."""
+    track = _under(src, _roots() + [trash_dir().resolve()])
+    _MOVE.active = True
+    try:
+        final = _orig_safe_move(src, dst, *a, **k)
+    finally:
+        _MOVE.active = False
+    if track:
+        _log_move(src, final)
+    return final
+
+
+def _safe_unlink(path, *a, **k):
+    """Un fichier de l'archive n'est plus effacé : il est mis dans la corbeille d'Archiveo (purgée après `trash_days` jours) et le geste est inscrit au journal."""
+    p = Path(path)
+    if getattr(_MOVE, "active", False) or not RP_CONFIG["enabled"] or not p.is_file() or not _under(p, _roots()):
+        return _orig_safe_unlink(path, *a, **k)
+    dst = trash_dir() / f"{int(time.time() * 1000)}_{core.safe_name(p.name, 120)}"
+    try:
+        _orig_safe_move(p, dst)
+    except Exception:
+        log_exception("Corbeille")
+        return _orig_safe_unlink(path, *a, **k)
+    _log_move(p, dst)
+    return True
+
+
+core.safe_move, core.safe_unlink = _safe_move, _safe_unlink
+
+
+def purge_trash(days=None):
+    """Efface de la corbeille les fichiers plus anciens que `days` jours."""
+    days = days or RP_CONFIG["trash_days"]; limit = (time.time() - days * 86400) * 1000; n = 0
+    for p in trash_dir().iterdir():
+        try:
+            if int(p.name.split("_", 1)[0]) < limit and p.is_file():
+                p.unlink(); n += 1
+        except (ValueError, OSError):
+            pass
+    return n
+
+
+def _meta_path(p):
+    return p.with_name(p.name[:-6] + ".json")                       # .db.gz -> .json
+
+
+def list_restore_points():
+    """[{'path','t','label','kind','docs','size'}] du plus recent au plus ancien."""
+    out = []
+    for j in rp_dir().glob("pr_*.json"):
+        try:
+            m = json.loads(j.read_text(encoding="utf-8")); gz = j.with_name(j.stem + ".db.gz")
+            if gz.exists():
+                out.append(dict(m, path=str(gz), size=gz.stat().st_size))
+        except (OSError, ValueError):
+            pass
+    return sorted(out, key=lambda x: -x["t"])
+
+
+def _write_point(src_db, label, kind="auto"):
+    """Copie coherente de la base (API de sauvegarde SQLite) compressee dans le dossier des points de restauration."""
+    t = time.time(); stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(t)) + f"{int((t % 1) * 1000):03d}"
+    base = f"pr_{stamp}_{core.safe_name(label or 'point', 30)}"
+    tmp = rp_dir() / (base + ".tmp")
+    s, d = sqlite3.connect(str(src_db)), sqlite3.connect(str(tmp))
+    try:
+        s.backup(d)
+        try:
+            docs = d.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        except sqlite3.Error:
+            docs = 0
+    finally:
+        d.close(); s.close()
+    gz = rp_dir() / (base + ".db.gz")
+    with open(tmp, "rb") as f, gzip.open(gz, "wb", compresslevel=6) as o:
+        shutil.copyfileobj(f, o, 1 << 20)
+    tmp.unlink()
+    _meta_path(gz).write_text(json.dumps({"t": t, "label": label or "point", "kind": kind, "docs": docs}, ensure_ascii=False), encoding="utf-8")
+    _RP["last"] = t
+    return gz
+
+
+def _rotate():
+    """Garde les `max` points les plus recents, puis un par jour jusqu'a 45 jours ; les points manuels sont conserves."""
+    pts = list_restore_points(); keep = set(); days = set()
+    for k, p in enumerate(pts):
+        if k < RP_CONFIG["max"] or p.get("kind") == "manuel":
+            keep.add(p["path"])
+        else:
+            day = time.strftime("%Y%m%d", time.localtime(p["t"]))
+            if day not in days and time.time() - p["t"] < 45 * 86400:
+                days.add(day); keep.add(p["path"])
+    for p in pts:
+        if p["path"] not in keep:
+            for f in (Path(p["path"]), _meta_path(Path(p["path"]))):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+    left = [p for p in pts if p["path"] in keep]
+    if left and _journal().exists():
+        t0 = min(p["t"] for p in left)
+        try:
+            lines = [l for l in _journal().read_text(encoding="utf-8").splitlines() if l.strip() and json.loads(l)["t"] >= t0]
+            _journal().write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+
+
+@_ext
+def restore_point(self, label="", force=False, kind="auto"):
+    """Point de restauration AVANT un changement. Hors `force`, au plus un point toutes les `gap` secondes (0 = a chaque changement) ; un point « force » (suppression, fusion, rangement...) est toujours fait,
+    sauf s'il y en a deja un de moins de 3 secondes. Retourne le chemin du point ou None."""
+    if _RP["busy"] or (not RP_CONFIG["enabled"] and kind != "manuel"):
+        return None
+    now = time.time()
+    if _RP["last"] is None:
+        pts = list_restore_points(); _RP["last"] = pts[0]["t"] if pts else 0.0
+    if kind != "manuel":
+        if now - _RP["last"] < (3 if force else RP_CONFIG["gap"]):
+            return None
+    _RP["busy"] = True
+    try:
+        self.conn.commit()
+        gz = _write_point(core.DIRS["base"] / "archiveo.db", label, kind)
+        _rotate()
+        log(f"Point de restauration : {Path(gz).name}")
+        return gz
+    except Exception:
+        log_exception("Point de restauration")
+        return None
+    finally:
+        _RP["busy"] = False
+
+
+core.Database.snapshot = lambda self, label="": self.restore_point(label or "opération", force=True)         # les anciens « instantanes » deviennent des points de restauration
+
+
+def _wrap_point(name, label, force):
+    orig = getattr(core.Database, name, None)
+    if orig is None:
+        return
+
+    def w(self, *a, **k):
+        try:
+            self.restore_point(label, force=force)
+        except Exception:
+            log_exception("Point de restauration")
+        return orig(self, *a, **k)
+    w.__name__ = name
+    setattr(core.Database, name, w)
+
+
+for _n, _l in (("insert_document", "import d'un document"), ("update_document", "modification d'un document"), ("correct_doc_field", "correction d'un champ"), ("correct_doc_date", "correction d'une date"),
+               ("field_set", "champ personnalisé"), ("field_delete", "champ personnalisé supprimé"), ("tag_apply", "étiquettes"), ("tag_delete", "étiquette supprimée"), ("tag_rename", "étiquette renommée"),
+               ("subject_set", "sujet"), ("add_category", "rangement ajouté"), ("apply_rule_category", "règle de rangement"), ("update_retention", "conservation"), ("rule_save", "règle de conservation"),
+               ("save_template", "nouveau style"), ("update_template", "modification de style"), ("update_zone", "zone déplacée"), ("set_zone", "zone modifiée"), ("replace_zones", "zones remplacées"),
+               ("teach_style", "style enseigné"), ("adopt_picked_amount", "valeur finale désignée"), ("teach_final_value", "valeur finale enseignée")):
+    _wrap_point(_n, _l, False)
+for _n, _l in (("delete_template", "suppression d'un style"), ("delete_category", "suppression d'un rangement"), ("rename_category", "rangement renommé"), ("rename_client", "destinataire renommé"),
+               ("subject_delete", "sujet supprimé"), ("rule_delete", "règle supprimée"), ("redetect_dates", "relecture des dates"), ("redetect_field", "relecture d'un champ"), ("recompute_retention", "recalcul des durées"),
+               ("rules_apply_existing", "règles appliquées aux documents"), ("relocate_documents", "rangement des fichiers"), ("rename_documents", "renommage des fichiers"), ("reorganize_by_year", "rangement par année"),
+               ("undo_renaming", "annulation d'un renommage"), ("undo_reorganization", "annulation d'un rangement"), ("undo_last_recompute", "annulation d'un recalcul"), ("reset_date_learning", "apprentissage des dates effacé"),
+               ("forget_layout", "mise en page oubliée"), ("forget_learning", "apprentissage oublié"), ("relearn_layout", "mise en page réapprise"), ("learn_from_existing", "apprentissage sur les documents existants"),
+               ("merge_templates", "fusion de styles"), ("set_name_pattern", "modèle de nom de fichier")):
+    _wrap_point(_n, _l, True)
+
+
+def schedule_restore(point_path):
+    """Programme la restauration d'un point : elle s'applique au prochain demarrage, avant l'ouverture de la base (aucun fichier verrouille)."""
+    pts = {p["path"]: p for p in list_restore_points()}
+    p = pts.get(str(point_path))
+    if not p:
+        raise ValueError("Point de restauration introuvable.")
+    _marker().write_text(json.dumps({"path": p["path"], "t": p["t"], "label": p["label"]}, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+def _undo_moves_since(ts):
+    """Defait, du plus recent au plus ancien, les deplacements / suppressions de fichiers faits apres `ts`. Chaque geste defait est lui-meme inscrit au journal (la restauration est reversible)."""
+    out = {"restored": 0, "missing": 0}
+    if not _journal().exists():
+        return out
+    ents = []
+    for l in _journal().read_text(encoding="utf-8").splitlines():
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        if e.get("t", 0) > ts:
+            ents.append(e)
+    for e in reversed(ents):
+        src, dst = Path(e["src"]), Path(e["dst"])
+        if dst.exists() and not src.exists():
+            try:
+                src.parent.mkdir(parents=True, exist_ok=True); core.safe_move(dst, src); out["restored"] += 1
+            except Exception:
+                log_exception(f"Restauration du fichier {src}"); out["missing"] += 1
+        elif not dst.exists() and not src.exists():
+            out["missing"] += 1
+    return out
+
+
+def apply_pending_restore():
+    """Au demarrage, avant d'ouvrir la base : copie de securite de la base actuelle (point « avant restauration »), fichiers remis a leur place, base remplacee."""
+    mk = _marker()
+    if not mk.exists():
+        return None
+    try:
+        info = json.loads(mk.read_text(encoding="utf-8")); gz = Path(info["path"]); ts = float(info["t"])
+    except (OSError, ValueError, KeyError):
+        mk.unlink(missing_ok=True); return None
+    dbp = core.DIRS["base"] / "archiveo.db"; res = {"label": info.get("label", ""), "t": ts, "ok": False}
+    if gz.exists():
+        if dbp.exists():
+            try:
+                _write_point(dbp, f"avant restauration du {time.strftime('%d-%m %H:%M', time.localtime(ts))}", "avant restauration")
+            except Exception:
+                log_exception("Copie de securite avant restauration")
+        res.update(_undo_moves_since(ts))
+        tmp = dbp.with_suffix(".restore")
+        with gzip.open(gz, "rb") as f, open(tmp, "wb") as o:
+            shutil.copyfileobj(f, o, 1 << 20)
+        for suf in ("-wal", "-shm"):
+            Path(str(dbp) + suf).unlink(missing_ok=True)
+        os.replace(tmp, dbp); res["ok"] = True
+        log(f"Point de restauration applique : {gz.name} ({res.get('restored', 0)} fichier(s) remis, {res.get('missing', 0)} introuvable(s))")
+    else:
+        res["error"] = "Le point de restauration n'existe plus."
+    _result_file().write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+    mk.unlink(missing_ok=True)
+    _RP["last"] = None
+    return res
+
+
+def pop_restore_result():
+    f = _result_file()
+    if not f.exists():
+        return None
+    try:
+        r = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        r = None
+    f.unlink(missing_ok=True)
+    return r
+
+
+def delete_restore_point(path):
+    for f in (Path(path), _meta_path(Path(path))):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    _RP["last"] = None
+
+
+@_ext
+def set_doc_type(self, ids, new_type, update_styles=False):
+    """Change le type de documents classes (point de restauration avant). update_styles : les styles de ces documents prennent aussi ce type (les prochains imports l'auront)."""
+    new_type = (new_type or "").strip(); ids = [int(i) for i in ids or []]
+    if not new_type or not ids:
+        return 0
+    self.restore_point("type de document modifié", force=True)
+    n = 0
+    for k in range(0, len(ids), 400):
+        part = ids[k:k + 400]; q = ",".join("?" * len(part))
+        n += self.conn.execute(f"UPDATE documents SET doc_type=? WHERE id IN ({q}) AND COALESCE(doc_type,'')<>?", [new_type] + part + [new_type]).rowcount
+        if update_styles:
+            self.conn.execute(f"UPDATE templates SET doc_type=? WHERE id IN (SELECT DISTINCT template_id FROM documents WHERE id IN ({q}) AND template_id IS NOT NULL)", [new_type] + part)
+    self.conn.commit()
+    self.log_action("types", None, f"Type « {new_type} » appliqué à {n} document(s)")
+    return n
