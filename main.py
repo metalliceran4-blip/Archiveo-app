@@ -3671,9 +3671,9 @@ class MainWindow(QMainWindow):
         self.nl_cb.setChecked(str(self.settings.value("nl_search", "true")).lower() == "true"); self.nl_cb.toggled.connect(lambda b: (self.settings.setValue("nl_search", "true" if b else "false"), self.refresh_docs()))
         self.nl_info = label("", "muted"); f3.addWidget(self.nl_cb); f3.addWidget(self.nl_info, 1); l.addLayout(f3); self._nl_notes = []
         self.table = QTableWidget(0, 12); self.table.setHorizontalHeaderLabels(["Titre", "Rangement", "Type", "Émetteur", "N°", "Valeur", "Date du document", "Conserver jusqu'au", "Qualité OCR", "Statut", "Étiquettes", "Sujet"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows); self.setup_doc_columns()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.itemDoubleClicked.connect(lambda *_: self.open_selected())
-        split = QSplitter(Qt.Horizontal); split.addWidget(self.table); self.doc_preview = ComparePdfPreview(); split.addWidget(self.doc_preview); split.setSizes([760, 480]); l.addWidget(split, 1)
+        split = QSplitter(Qt.Horizontal); split.addWidget(self.table); self.doc_preview = ComparePdfPreview(); split.addWidget(self.doc_preview); split.setSizes([1000, 380]); l.addWidget(split, 1)
         self._prev_timer = QTimer(self); self._prev_timer.setSingleShot(True); self._prev_timer.setInterval(120); self._prev_timer.timeout.connect(self.show_doc_preview)
         self.table.currentCellChanged.connect(lambda *_: self._prev_timer.start())
         r = QHBoxLayout()
@@ -4186,7 +4186,7 @@ class MainWindow(QMainWindow):
                 vals = [r["title"], r["category"], r["doc_type"], r["issuer"], r["number"], r["amount"], r["doc_date"] or "/".join(x for x in (r["month"], r["year"]) if x), keep, q, r["status"],
                         ", ".join(tmap.get(r["id"], [])), smap.get(r["subject_id"], "")]
                 for j, v in enumerate(vals):
-                    it = QTableWidgetItem(str(v or "")); it.setData(Qt.UserRole, r["id"]); self.table.setItem(i, j, it)
+                    it = QTableWidgetItem(str(v or "")); it.setData(Qt.UserRole, r["id"]); it.setToolTip(str(v or "")); self.table.setItem(i, j, it)
         finally:
             self.table.blockSignals(False); self.table.setUpdatesEnabled(True)
         dt = time.time() - t0
@@ -5694,6 +5694,68 @@ class MainWindow(QMainWindow):
         except Exception as e: log_exception("Import des styles"); QMessageBox.warning(self, "Styles", f"Import impossible :\n{e}"); return
         self.refresh(); QMessageBox.information(self, "Styles", f"{len(ids)} style(s) importé(s) (nouveaux styles, les vôtres n'ont pas bougé).")
 
+    def import_report(self, title, text):
+        """Compte rendu d'import ; s'il y a des doublons, un bouton ouvre le document déjà archivé dans la liste (plus de « doublon introuvable »)."""
+        rows = getattr(self, "_dup_rows", []) or []; self._dup_rows = []
+        box = QMessageBox(self); box.setWindowTitle(title); box.setIcon(QMessageBox.Information); box.setText(text)
+        ok_b = box.addButton("OK", QMessageBox.AcceptRole); see_b = box.addButton("Voir le document déjà archivé" if len(rows) == 1 else "Voir le premier doublon", QMessageBox.ActionRole) if rows else None
+        box.exec()
+        if see_b is not None and box.clickedButton() is see_b: self.show_document(rows[0]["id"])
+
+    def show_document(self, doc_id):
+        """Ouvre la liste des documents sans aucun filtre et sélectionne le document demandé."""
+        r = self.db.conn.execute("SELECT id, title FROM documents WHERE id=?", (doc_id,)).fetchone()
+        if not r: QMessageBox.information(self, "Document", "Ce document n'existe plus."); return
+        self.goto(1, "")
+        self.doc_search.blockSignals(True); self.doc_search.setText(""); self.doc_search.blockSignals(False)
+        for b_ in (self.f_cat, self.f_type, self.f_year, self.f_month, self.f_tag, self.f_subject, self.f_keep): b_.blockSignals(True); b_.setCurrentIndex(0); b_.blockSignals(False)
+        for attempt in range(2):
+            self.refresh_docs()
+            for i in range(self.table.rowCount()):
+                it = self.table.item(i, 0)
+                if it is not None and it.data(Qt.UserRole) == doc_id: self.table.selectRow(i); self.table.scrollToItem(it); self.table.setFocus(); return
+            self.doc_search.blockSignals(True); self.doc_search.setText(r["title"]); self.doc_search.blockSignals(False)          # liste tronquée : on cherche par le titre
+
+    DOC_COLS = ["Titre", "Rangement", "Type", "Émetteur", "N°", "Valeur", "Date du document", "Conserver jusqu'au", "Qualité OCR", "Statut", "Étiquettes", "Sujet"]
+    DOC_COL_WIDTHS = [340, 190, 150, 230, 110, 110, 140, 140, 100, 100, 160, 140]
+    DOC_COL_HIDDEN = [4, 7, 8, 10, 11]                         # N°, Conserver jusqu'au, Qualité OCR, Étiquettes, Sujet : masqués par défaut (clic droit sur l'en-tête pour les réafficher)
+
+    def setup_doc_columns(self):
+        hh = self.table.horizontalHeader(); hh.setSectionResizeMode(QHeaderView.Interactive); hh.setStretchLastSection(True); hh.setMinimumSectionSize(60)
+        self.table.setTextElideMode(Qt.ElideRight); self.table.setWordWrap(False); self.table.verticalHeader().setDefaultSectionSize(34); self.table.setAlternatingRowColors(True)
+        try: saved = json.loads(str(self.settings.value("doc_col_widths", "[]")) or "[]")
+        except ValueError: saved = []
+        try: hidden = json.loads(str(self.settings.value("doc_col_hidden", json.dumps(self.DOC_COL_HIDDEN))) or "[]")
+        except ValueError: hidden = list(self.DOC_COL_HIDDEN)
+        for j, w_ in enumerate(self.DOC_COL_WIDTHS):
+            self.table.setColumnWidth(j, saved[j] if j < len(saved) and isinstance(saved[j], int) and saved[j] >= 60 else w_)
+            self.table.setColumnHidden(j, j in hidden)
+        hh.setContextMenuPolicy(Qt.CustomContextMenu); hh.customContextMenuRequested.connect(self.doc_columns_menu)
+        self._col_timer = QTimer(self); self._col_timer.setSingleShot(True); self._col_timer.setInterval(500); self._col_timer.timeout.connect(self.save_doc_columns)
+        hh.sectionResized.connect(lambda *_: self._col_timer.start())
+
+    def doc_columns_menu(self, pos):
+        menu = QMenu(self)
+        for j, name in enumerate(self.DOC_COLS):
+            a_ = menu.addAction(name); a_.setCheckable(True); a_.setChecked(not self.table.isColumnHidden(j)); a_.setData(j)
+            if j == 0: a_.setEnabled(False)
+        menu.addSeparator(); reset = menu.addAction("↺ Rétablir l'affichage par défaut")
+        chosen = menu.exec(self.table.horizontalHeader().mapToGlobal(pos))
+        if chosen is None: return
+        if chosen is reset:
+            for j, w_ in enumerate(self.DOC_COL_WIDTHS): self.table.setColumnHidden(j, j in self.DOC_COL_HIDDEN); self.table.setColumnWidth(j, w_)
+        else: self.table.setColumnHidden(chosen.data(), not chosen.isChecked())
+        self.save_doc_columns()
+
+    def save_doc_columns(self):
+        try:
+            old = json.loads(str(self.settings.value("doc_col_widths", "[]")) or "[]")
+        except ValueError: old = []
+        widths = []
+        for j in range(len(self.DOC_COLS)):
+            w_ = self.table.columnWidth(j); widths.append(w_ if (not self.table.isColumnHidden(j) and w_ >= 60) else (old[j] if j < len(old) else self.DOC_COL_WIDTHS[j]))
+        self.settings.setValue("doc_col_widths", json.dumps(widths)); self.settings.setValue("doc_col_hidden", json.dumps([j for j in range(len(self.DOC_COLS)) if self.table.isColumnHidden(j)]))
+
     def commit_document(self, a, vals, dlg=None, auto=False):
         """Classe un document valide (formulaire, tableau ou classement automatique) : insertion, regles, champs, apprentissage, confiance du style. Retourne 1 si le style a ete renforce."""
         reinforced = 0
@@ -5744,7 +5806,7 @@ class MainWindow(QMainWindow):
     def scan_done(self, results):
         self.progress.setVisible(False); self.statusBar().clearMessage()
         valid = [a for a in results if "error" not in a]; err = len(results) - len(valid); ok = later = review = skipped = dup = known = reinforced = 0
-        self.new_styles = 0; self.relearn_rest = False; rescan = None; dup_notes = []
+        self.new_styles = 0; self.relearn_rest = False; rescan = None; dup_notes = []; dup_rows = []; stale = 0
         auto_on = str(self.settings.value("auto_on", "false")).lower() == "true" and not getattr(self, "skip_auto_once", False); self.skip_auto_once = False
         auto_n = 0; batch = []; self.batch_mode = False; bmode = str(self.settings.value("batch_mode", "ask"))
         if len(valid) >= 3 and bmode != "never":
@@ -5753,11 +5815,16 @@ class MainWindow(QMainWindow):
                 box = QMessageBox(self); box.setWindowTitle("Valider ces documents"); box.setText(f"{len(valid)} documents à classer.\n\nLes valider dans un tableau (rapide : les documents sûrs sont déjà cochés) ou un par un ?")
                 b_t = box.addButton("En tableau", QMessageBox.AcceptRole); box.addButton("Un par un", QMessageBox.RejectRole); box.exec(); self.batch_mode = box.clickedButton() is b_t
         for i, a in enumerate(valid, 1):
-            if self.db.exists(a["sha256"]): dup += 1; continue
+            if self.db.exists(a["sha256"]):
+                row = self.db.conn.execute("SELECT id, title, status, category, stored_path FROM documents WHERE sha256=?", (a["sha256"],)).fetchone()
+                if row and row["stored_path"] and not Path(row["stored_path"]).exists():          # entrée orpheline : le fichier archivé n'existe plus, on réimporte au lieu de signaler un doublon introuvable
+                    log(f"Entree orpheline remplacee : {row['title']} ({row['stored_path']})"); self.db.delete_documents([row["id"]], False); row = None; stale += 1
+                if row:
+                    dup += 1; dup_rows.append(row); dup_notes.append(f"{a['original_name']}  =  « {row['title']} »  ({row['status']} · {row['category'] or 'sans rangement'})"); continue
             try: ex = self.db.find_existing(a)
             except Exception: log_exception("Recherche de doublon"); ex = None
             if ex and ex["level"] == "identique":
-                dup += 1; dup_notes.append(f"{a['original_name']}  =  « {ex['row']['title']} »  ({ex['reasons'][0]})"); log(f"Doublon ignore : {a['original_name']} = {ex['row']['title']} ({ex['reasons'][0]})"); continue
+                dup += 1; dup_rows.append(ex["row"]); dup_notes.append(f"{a['original_name']}  =  « {ex['row']['title']} »  ({ex['reasons'][0]})"); log(f"Doublon ignore : {a['original_name']} = {ex['row']['title']} ({ex['reasons'][0]})"); continue
             if self.new_styles or self.relearn_rest:                    # un style ou un apprentissage vient d'etre fait pendant l'import : ce document en profite
                 try:
                     old_orig = a.get("original_path"); a = core.analyze_pdf(a["path"], self.db.templates(), known_issuers=self.db.known_issuers(), orig_path=old_orig or None)
@@ -5829,7 +5896,7 @@ class MainWindow(QMainWindow):
                     except Exception: log_exception("Validation en tableau"); skipped += 1
             else: skipped += len(batch)
         log(f"Import termine : classes={ok} auto={auto_n} attente={later} a_verifier={review} ignores={skipped} doublons={dup} erreurs={err} styles_connus={known} nouveaux_styles={self.new_styles} styles_renforces={reinforced}")
-        QMessageBox.information(self, "Import terminé", f"Classés : {ok}" + (f" (dont {auto_n} automatiquement : à contrôler depuis le tableau de bord)" if auto_n else "") + f"\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else "") + (("\n\nDoublons ignorés (déjà archivés) :\n" + "\n".join(dup_notes[:6]) + ("\n..." if len(dup_notes) > 6 else "")) if dup_notes else ""))
+        self._dup_rows = dup_rows; self.import_report("Import terminé", f"Classés : {ok}" + (f" (dont {auto_n} automatiquement : à contrôler depuis le tableau de bord)" if auto_n else "") + f"\nEn attente : {later}\nScans à vérifier : {review}\nIgnorés : {skipped}\nDoublons : {dup}\nErreurs : {err}\n\nStyles reconnus automatiquement : {known}\nNouveaux styles appris : {self.new_styles}\nStyles affinés : {reinforced}" + (f"\n\nVoir {LOG_FILE}" if err else "") + (("\n\nDoublons ignorés (déjà archivés) :\n" + "\n".join(dup_notes[:6]) + ("\n..." if len(dup_notes) > 6 else "")) if dup_notes else "") + (f"\n\nEntrée(s) orpheline(s) remplacée(s) : {stale} (le fichier archivé était introuvable ; le document a été réimporté)." if stale else ""))
         core.READ_CACHE.clear()
         self.refresh()
         if rescan: self.scan_device(preset=rescan)

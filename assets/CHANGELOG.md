@@ -1,5 +1,8 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.2 (29/12/2026)
+- Doublons : le compte rendu d'import indique le document déjà archivé (titre, statut, rangement) et propose « Voir le document déjà archivé » (liste sans filtre, document sélectionné). Une entrée dont le fichier archivé a disparu n'est plus comptée comme doublon : elle est remplacée par le nouvel import.
+- Liste des documents : colonnes plus larges et redimensionnables (largeurs mémorisées), colonnes N°, Conserver jusqu'au, Qualité OCR, Étiquettes et Sujet masquées par défaut (clic droit sur l'en-tête pour les réafficher ou rétablir), infobulle avec le texte complet de chaque cellule, aperçu PDF plus étroit.
 ## 14.1 (28/12/2026)
 - Page Outils : elle défile maintenant verticalement ; les cartes ne sont plus écrasées (textes et boutons coupés) ; réglages du classement automatique présentés sur une ligne chacun ; tableau de diagnostic à hauteur minimale.
 ## 14.0 (28/12/2026)
