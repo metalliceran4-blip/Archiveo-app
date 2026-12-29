@@ -1,4 +1,4 @@
-Journal de build 14.4 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 14.5 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -251,3 +251,7 @@ Journal de build 14.4 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 14.4 ===
 [OK] regroupement de types : suggestions (sous-types legitimes exclus), fusion documents/styles/emplacements appris, alias memorise (test) ; fenetre construite et appliquee (interface simulee) ; 118 tests
 [NON EXECUTE] rendu reel Qt de la fenetre
+
+=== 14.5 ===
+[OK] controle des fiches de paie : dernier jour du mois (sur), periode lue dans le texte (a verifier), dates absentes, trous apres correction, doublons, application sans apprentissage, conservation recalculee ; 122 tests ; fenetre construite (interface simulee)
+[NON EXECUTE] vos vraies fiches de paie, Qt reel, relocate_documents / rename_documents sur fichiers reels

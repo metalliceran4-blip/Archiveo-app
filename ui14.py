@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget,
-                               QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import core
 import ged14
@@ -332,4 +332,45 @@ class TypeMergeDialog(QDialog):
         try: self.result = self.db.merge_doc_types(mp)
         except Exception as e: log_exception("Regroupement de types"); QMessageBox.warning(self, "Regrouper", f"Regroupement impossible :\n{e}"); return
         QMessageBox.information(self, "Regrouper", f"{self.result['documents']} document(s) et {self.result['styles']} style(s) regroupés.")
+        self.accept()
+
+
+# ---------------------------------------------------------------- controle des fiches de paie
+class PayslipAuditDialog(QDialog):
+    """Fiches de paie : dates à remettre au dernier jour du mois, mois manquants, mois en double. Les corrections cochées sont appliquées sans apprentissage."""
+
+    def __init__(self, parent, audit):
+        super().__init__(parent); self.audit, self.selected = audit, []
+        self.setWindowTitle("Contrôle des fiches de paie"); fit(self, 1100, 700, 860, 520)
+        lay = QVBoxLayout(self); fx = audit["fixes"] + audit["no_date"]
+        lay.addWidget(label(f"{audit['total']} fiche(s) de paie classée(s) examinée(s) : {len(audit['fixes']) + len(audit['no_date'])} date(s) à corriger, {sum(len(g['missing']) for g in audit['gaps'])} mois manquant(s), {len(audit['duplicates'])} mois en double.", "step"))
+        tabs = QTabWidget(); lay.addWidget(tabs, 1)
+        self.t = QTableWidget(0, 6); self.t.setHorizontalHeaderLabels(["✔", "Document", "Émetteur", "Date actuelle", "Nouvelle date", "Pourquoi"]); self.t.setSelectionBehavior(QAbstractItemView.SelectRows); self.t.verticalHeader().setVisible(False)
+        for j, w_ in enumerate((34, 280, 170, 110, 110)): self.t.setColumnWidth(j, w_)
+        self.t.horizontalHeader().setStretchLastSection(True)
+        for f in fx:
+            i = self.t.rowCount(); self.t.insertRow(i); chk = QTableWidgetItem(""); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            chk.setCheckState(Qt.Checked if f["safe"] and f["new"] else Qt.Unchecked); chk.setData(Qt.UserRole, f); self.t.setItem(i, 0, chk)
+            for j, v in enumerate((f["title"], f["issuer"], f["old"] or "(vide)", f["new"] or "?", f["reason"] + ("" if f["safe"] else "   — à vérifier avant de cocher")), 1):
+                it = QTableWidgetItem(str(v)); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, j, it)
+        tabs.addTab(self.t, f"Dates à corriger ({len(fx)})")
+        tg = table(["Série", "Période couverte", "Fiches", "Mois manquants"], [330, 170, 80, 300])
+        for g_ in audit["gaps"]: add_row(tg, [f"{g_['issuer']}" + (f" · {g_['client']}" if g_.get("client") else ""), f"{g_['first']} → {g_['last']}", g_["n"], ", ".join(g_["missing"])])
+        tabs.addTab(tg, f"Mois manquants ({sum(len(g_['missing']) for g_ in audit['gaps'])})")
+        td = table(["Émetteur", "Mois", "Fiches", "Documents", "Valeurs"], [200, 90, 70, 380, 200])
+        for d_ in audit["duplicates"]: add_row(td, [d_["issuer"], d_["period"], len(d_["ids"]), " | ".join(d_["titles"]), " | ".join(str(a) for a in d_["amounts"])])
+        tabs.addTab(td, f"Mois en double ({len(audit['duplicates'])})")
+        lay.addWidget(label("Les dates cochées passent à leur nouvelle valeur ; les fichiers sont rangés et renommés selon vos réglages. Aucune « correction de lecture » n'est apprise. Une copie de la base est faite avant. Les mois manquants et les doubles sont à traiter vous-même (importer le bulletin manquant, supprimer le doublon).", "muted"))
+        r = QHBoxLayout(); b1 = QPushButton("✔ Corriger les dates cochées"); b1.clicked.connect(self.apply); b2 = QPushButton("Cocher les sûres"); b2.setObjectName("secondary"); b2.clicked.connect(lambda: self.check(True))
+        b3 = QPushButton("Tout décocher"); b3.setObjectName("secondary"); b3.clicked.connect(lambda: self.check(False)); b4 = QPushButton("Fermer"); b4.setObjectName("secondary"); b4.clicked.connect(self.reject)
+        for b in (b1, b2, b3, b4): r.addWidget(b)
+        r.addStretch(); lay.addLayout(r)
+
+    def check(self, safe_only):
+        for i in range(self.t.rowCount()):
+            f = self.t.item(i, 0).data(Qt.UserRole); self.t.item(i, 0).setCheckState(Qt.Checked if (safe_only and f["safe"] and f["new"]) else Qt.Unchecked)
+
+    def apply(self):
+        self.selected = [(self.t.item(i, 0).data(Qt.UserRole)["id"], self.t.item(i, 0).data(Qt.UserRole)["new"]) for i in range(self.t.rowCount()) if self.t.item(i, 0).checkState() == Qt.Checked and self.t.item(i, 0).data(Qt.UserRole)["new"]]
+        if not self.selected: QMessageBox.information(self, "Fiches de paie", "Aucune date cochée."); return
         self.accept()

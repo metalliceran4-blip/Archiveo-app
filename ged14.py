@@ -6,7 +6,7 @@
 - syntheses mensuelles, export comptable ;
 - controle d'integrite de l'archive, export d'un corpus de test.
 Ce module s'ajoute a core.Database (import en fin de core.py)."""
-import base64, csv, hashlib, json, re, shutil
+import base64, calendar, csv, hashlib, json, re, shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -906,4 +906,108 @@ def merge_doc_types(self, mapping):
     self.conn.commit()
     self.refresh_learned()
     self.log_action("types", None, f"Types regroupés : {mapping} -> {done}")
+    return done
+
+
+# ================================================================== 9. CONTROLE DES FICHES DE PAIE (presence, doublons, date = dernier jour du mois)
+_MOIS = {"janvier": 1, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6, "juillet": 7, "aout": 8, "septembre": 9, "octobre": 10, "novembre": 11, "decembre": 12}
+
+
+def month_end(y, m):
+    return date(int(y), int(m), calendar.monthrange(int(y), int(m))[1])
+
+
+def payslip_period(text):
+    """Mois de paie lu dans le texte du bulletin : (annee, mois) ou None. « du 01/08/2017 au 31/08/2017 », « période : 08/2017 », « août 2017 » pres de « bulletin / période »."""
+    t = fold(text or "")[:3500]
+    mm = re.search(r"\bdu\s+(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})\s+au\s+(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})", t)
+    if mm:
+        y, mo = int(mm[6]), int(mm[5]); y = y + 2000 if y < 100 else y
+        if 1 <= mo <= 12 and 1990 <= y <= 2100:
+            return y, mo
+    mm = re.search(r"\bperiode\b[^\n]{0,25}?\b(\d{1,2})[/.\-](20\d{2}|19\d{2})\b", t)
+    if mm and 1 <= int(mm[1]) <= 12:
+        return int(mm[2]), int(mm[1])
+    mm = re.search(r"\b(?:periode|bulletin|paie|mois)\b[^\n]{0,40}?\b(" + "|".join(_MOIS) + r")\s+(20\d{2}|19\d{2})\b", t)
+    if mm:
+        return int(mm[2]), _MOIS[mm[1]]
+    return None
+
+
+@_ext
+def payslip_audit(self):
+    """Controle des fiches de paie classees : dates qui ne sont pas le dernier jour du mois, mois lu dans le bulletin different de la date, mois manquants, mois en double.
+    {'total', 'fixes': [{'id','title','issuer','old','new','reason','safe'}], 'gaps': [...], 'duplicates': [...], 'no_date': [...]}"""
+    rows = [r for r in self.conn.execute("SELECT id, title, issuer, doc_type, doc_date, year, month, amount, text, fields_json FROM documents WHERE status='classé'") if is_payslip(r["doc_type"])]
+    out = {"total": len(rows), "fixes": [], "gaps": [], "duplicates": [], "no_date": []}
+    months = {}
+    for r in rows:
+        try:
+            cl = json.loads(r["fields_json"] or "{}").get("client") or ""
+        except ValueError:
+            cl = ""
+        d = None
+        iso = str(r["doc_date"] or "")[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso):
+            try:
+                d = date.fromisoformat(iso)
+            except ValueError:
+                d = None
+        per = payslip_period(r["text"])
+        item = {"id": r["id"], "title": r["title"], "issuer": r["issuer"], "old": iso}
+        if d is None:
+            y, mo = str(r["year"] or ""), str(r["month"] or "")
+            if re.fullmatch(r"\d{4}", y) and mo.isdigit() and 1 <= int(mo) <= 12:
+                out["no_date"].append(dict(item, new=month_end(y, mo).isoformat(), reason="date illisible : mois et année connus", safe=True))
+            elif per:
+                out["no_date"].append(dict(item, new=month_end(*per).isoformat(), reason=f"date absente : période lue dans le bulletin ({per[1]:02d}/{per[0]})", safe=False))
+            else:
+                out["no_date"].append(dict(item, new="", reason="aucune date ni période exploitable", safe=False))
+            continue
+        key_month = (d.year, d.month)
+        if per and per != key_month:
+            new = month_end(*per)
+            out["fixes"].append(dict(item, new=new.isoformat(), reason=f"le bulletin indique la période {per[1]:02d}/{per[0]}, la date est en {d.month:02d}/{d.year}", safe=False))
+            key_month = per
+        elif d != month_end(d.year, d.month):
+            out["fixes"].append(dict(item, new=month_end(d.year, d.month).isoformat(), reason="la date n'est pas le dernier jour du mois", safe=True))
+        months.setdefault((fold(r["issuer"]), fold(cl)), {}).setdefault(key_month, []).append(dict(item, client=cl, amount=r["amount"]))
+    for (fi, fc), per_month in months.items():
+        for (y, mo), docs in per_month.items():
+            if len(docs) > 1:
+                out["duplicates"].append({"issuer": docs[0]["issuer"], "client": docs[0]["client"], "period": f"{y}-{mo:02d}", "ids": [x["id"] for x in docs], "titles": [x["title"] for x in docs], "amounts": [x["amount"] for x in docs]})
+    for (fi, fc), per_month in months.items():                 # mois manquants APRES correction des dates : une fiche datée du mois suivant ne compte pas comme un trou
+        idx = sorted(_midx(y, mo) for (y, mo) in per_month)
+        if len(idx) < 3 or idx[-1] - idx[0] > 600:
+            continue
+        have = set(idx); miss = [i for i in range(idx[0], idx[-1] + 1) if i not in have]
+        if miss:
+            first = next(iter(per_month.values()))[0]
+            out["gaps"].append({"issuer": first["issuer"], "doc_type": "Fiche de paie", "client": first.get("client", ""), "n": len(idx), "first": _mlabel(idx[0]), "last": _mlabel(idx[-1]), "missing": [_mlabel(i) for i in miss]})
+    out["gaps"].sort(key=lambda x: (-len(x["missing"]), x["issuer"]))
+    out["duplicates"].sort(key=lambda x: (x["issuer"], x["period"])); out["fixes"].sort(key=lambda x: (not x["safe"], x["old"]))
+    return out
+
+
+@_ext
+def apply_payslip_fixes(self, fixes):
+    """Applique [(id, 'AAAA-MM-JJ')] : date, annee, mois et conservation recalculee ; AUCUN apprentissage (une remise au dernier jour du mois n'est pas une correction de lecture).
+    Retourne les identifiants modifies (a ranger / renommer ensuite)."""
+    fixes = [(i, iso) for i, iso in fixes if re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso or "")]
+    if not fixes:
+        return []
+    self.snapshot("avant correction des dates de fiches de paie")
+    done = []
+    for i, iso in fixes:
+        d = self.conn.execute("SELECT doc_date, rule_id, keep_manual, event_date FROM documents WHERE id=?", (i,)).fetchone()
+        if not d:
+            continue
+        y, mo = iso[:4], iso[5:7]
+        self.conn.execute("UPDATE documents SET doc_date=?, year=?, month=? WHERE id=?", (iso, y, mo, i))
+        if not d["keep_manual"] and d["rule_id"]:
+            k = core.compute_keep(core.get_rule(d["rule_id"]), iso, y, mo, d["event_date"] or "")
+            self.conn.execute("UPDATE documents SET keep_until=?, keep_mode=?, keep_note=? WHERE id=?", (k["until"], k["mode"], k["label"], i))
+        self.log_action("dates", i, f"Fiche de paie : date {d['doc_date'] or '(vide)'} -> {iso}")
+        done.append(i)
+    self.conn.commit()
     return done

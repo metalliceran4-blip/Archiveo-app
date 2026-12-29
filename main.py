@@ -3686,7 +3686,7 @@ class MainWindow(QMainWindow):
         bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
         for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Changer de style...", self.apply_style_selected),
                           ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending),
-                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui)):
+                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui), ("📋  Contrôler mes fiches de paie...", self.payslip_audit_ui)):
             menu.addAction(lab_, fn_)
         for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
                                                           ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect))),
@@ -4904,7 +4904,7 @@ class MainWindow(QMainWindow):
         self.integ_cb = QCheckBox("Vérifier la présence des fichiers de l'archive une fois par mois (rapide)"); self.integ_cb.setChecked(str(self.settings.value("integrity_auto", "true")).lower() == "true")
         self.integ_cb.toggled.connect(lambda v: self.settings.setValue("integrity_auto", "true" if v else "false")); v14.addWidget(self.integ_cb)
         rb = QHBoxLayout()
-        for txt_, fn_ in (("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui), ("🗂 Regrouper des types de documents...", self.merge_types_ui)):
+        for txt_, fn_ in (("✔ Classés automatiquement...", self.open_auto_review), ("🕳 Trous dans mes séries...", self.show_gaps), ("🛡 Contrôle d'intégrité...", self.open_integrity), ("🧪 Exporter un corpus de test...", self.export_corpus_ui), ("🗂 Regrouper des types de documents...", self.merge_types_ui), ("📋 Contrôler mes fiches de paie...", self.payslip_audit_ui)):
             b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setMinimumHeight(34); b_.clicked.connect(fn_); rb.addWidget(b_)
         rb.addStretch(); v14.addLayout(rb); l.addWidget(c14)
         c5 = card(); v5 = QVBoxLayout(c5); v5.addWidget(label("Rangement des fichiers : par année (paie : par destinataire)", "h2"))
@@ -5604,6 +5604,21 @@ class MainWindow(QMainWindow):
         self.v14_chart.set_data([(x["period"][2:], round(x["total"])) for x in ms], self.theme["accent"])
         last = self.db.meta_get("integrity_last"); pb = self.db.meta_get("integrity_problems", "0")
         self.v14_integ.setText("Intégrité de l'archive : " + (f"dernier contrôle le {fr_date(last[:10])}" + (f" · ⚠ {pb} problème(s)" if str(pb) not in ("", "0") else " · ✔ aucun problème") if last else "jamais contrôlée"))
+
+    def payslip_audit_ui(self):
+        """Fiches de paie : présence (mois manquants, doublons) et date = dernier jour du mois ; corrections cochées appliquées, fichiers rangés et renommés."""
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: audit = self.db.payslip_audit()
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Controle des fiches de paie"); QMessageBox.warning(self, "Fiches de paie", f"Contrôle impossible :\n{e}"); return
+        QApplication.restoreOverrideCursor()
+        if not audit["total"]: QMessageBox.information(self, "Fiches de paie", "Aucune fiche de paie classée."); return
+        self.release_previews(); d = ui14.PayslipAuditDialog(self, audit)
+        if d.exec() != QDialog.Accepted or not d.selected: return
+        ids = self.db.apply_payslip_fixes(d.selected)
+        try: self.db.relocate_documents(ids)
+        except Exception: log_exception("Rangement apres correction des dates de paie")
+        self.auto_rename(ids); self.refresh()
+        QMessageBox.information(self, "Fiches de paie", f"{len(ids)} date(s) corrigée(s) ; fichiers rangés et renommés selon vos réglages.")
 
     def merge_types_ui(self):
         self.release_previews(); d = ui14.TypeMergeDialog(self, self.db)

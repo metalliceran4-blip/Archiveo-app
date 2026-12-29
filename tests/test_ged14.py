@@ -339,6 +339,62 @@ class TestTypes(unittest.TestCase):
         self.assertEqual(db.merge_doc_types({"Facture": "Facture", "": "x"}), {"documents": 0, "styles": 0, "scopes": 0})
 
 
+class TestFichesDePaie(unittest.TestCase):
+    def setUp(self):
+        self.db = fresh()
+        def paie(d, text="", client="Jean", amount="2 100,00", title=None):
+            return doc(self.db, title or f"paie {d}", "BUREAU 2000 SYSTEMS", "Fiche de paie", d, amount, client=client, status="classé"), self.db.conn.execute("UPDATE documents SET text=? WHERE id=(SELECT MAX(id) FROM documents)", (text,))
+        self.paie = paie
+        for mo in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12):                          # 2017-08 absent
+            paie(f"2017-{mo:02d}-{calendar_end(2017, mo):02d}")
+        self.mid = paie("2018-01-15", title="mi-janvier")[0]                       # pas le dernier jour du mois
+        paie("2017-05-31", title="doublon mai")                                    # deux bulletins pour 2017-05
+        self.per = paie("2018-03-01", text="BULLETIN DE PAIE\nPériode du 01/02/2018 au 28/02/2018\nNet à payer 2 100,00", title="fevrier date en mars")[0]
+        self.db.conn.commit()
+
+    def test_audit(self):
+        a = self.db.payslip_audit()
+        self.assertEqual(a["total"], 11 + 3)
+        fx = {f["id"]: f for f in a["fixes"]}
+        self.assertEqual((fx[self.mid]["new"], fx[self.mid]["safe"]), ("2018-01-31", True))                     # remise au dernier jour du mois : sans risque
+        self.assertEqual((fx[self.per]["new"], fx[self.per]["safe"]), ("2018-02-28", False))                    # période lue dans le bulletin : à confirmer
+        self.assertEqual([g["missing"] for g in a["gaps"]], [["2017-08"]])
+        self.assertEqual([(d["period"], len(d["ids"])) for d in a["duplicates"]], [("2017-05", 2)])
+        self.assertEqual(a["no_date"], [])
+
+    def test_application_sans_apprentissage(self):
+        before = self.db.conn.execute("SELECT COUNT(*) FROM date_feedback").fetchone()[0] if self.db.conn.execute("SELECT name FROM sqlite_master WHERE name='date_feedback'").fetchone() else None
+        ids = self.db.apply_payslip_fixes([(self.mid, "2018-01-31"), (self.per, "2018-02-28"), (self.mid, "pas une date")])
+        self.assertEqual(sorted(ids), sorted([self.mid, self.per]))
+        r = self.db.conn.execute("SELECT doc_date, year, month FROM documents WHERE id=?", (self.mid,)).fetchone()
+        self.assertEqual(tuple(r), ("2018-01-31", "2018", "01"))
+        r = self.db.conn.execute("SELECT doc_date, year, month FROM documents WHERE id=?", (self.per,)).fetchone()
+        self.assertEqual(tuple(r), ("2018-02-28", "2018", "02"))
+        a = self.db.payslip_audit()
+        self.assertEqual(a["fixes"], [])
+        if before is not None:
+            self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM date_feedback").fetchone()[0], before)    # aucune « correction » apprise
+        self.assertEqual(self.db.apply_payslip_fixes([]), [])
+
+    def test_periode_du_texte(self):
+        import ged14
+        self.assertEqual(ged14.payslip_period("Période du 01/08/2017 au 31/08/2017"), (2017, 8))
+        self.assertEqual(ged14.payslip_period("BULLETIN DE PAIE\nPériode : 03/2019"), (2019, 3))
+        self.assertEqual(ged14.payslip_period("Bulletin de paie du mois de septembre 2016"), (2016, 9))
+        self.assertIsNone(ged14.payslip_period("Facture du 01/08/2017"))
+
+    def test_date_absente(self):
+        did = doc(self.db, "sans date", "BUREAU 2000 SYSTEMS", "Fiche de paie", "2016-06-30", "2 000,00")
+        self.db.conn.execute("UPDATE documents SET doc_date='' WHERE id=?", (did,)); self.db.conn.commit()
+        nd = self.db.payslip_audit()["no_date"]
+        self.assertEqual([(x["id"], x["new"], x["safe"]) for x in nd], [(did, "2016-06-30", True)])
+
+
+def calendar_end(y, m):
+    import calendar
+    return calendar.monthrange(y, m)[1]
+
+
 def core_amount(s):
     return K.amount_from_text(s)
 

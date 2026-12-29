@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.5 (29/12/2026)
+- Contrôle des fiches de paie (« Plus d'actions » et Outils) : dates qui ne sont pas le dernier jour du mois (correction sûre, cochée d'avance), mois indiqué dans le bulletin différent de la date (à vérifier), dates absentes, mois manquants calculés APRÈS correction des dates, mois en double. Les dates cochées sont corrigées sans rien apprendre, la conservation est recalculée, les fichiers sont rangés et renommés ; copie de la base avant.
 ## 14.4 (29/12/2026)
 - Regrouper des types de documents (bouton 🗂 à côté du filtre « Tous les types », menu « Plus d'actions », Outils) : « Fiche de paie BUREAU 2000 SYSTEMS » → « Fiche de paie » est proposé d'avance (type + nom de l'émetteur) ; choix libre pour tous les autres types. Documents, styles et emplacements appris suivent ; le regroupement est mémorisé pour les imports suivants ; copie de la base avant.
 ## 14.3 (29/12/2026)

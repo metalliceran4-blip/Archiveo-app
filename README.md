@@ -1,11 +1,14 @@
-# Archiveo 14.4
+# Archiveo 14.5
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.4.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.5.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 14.5 (29/12/2026)
+- **Contrôle des fiches de paie** (« Plus d'actions › Contrôler mes fiches de paie », ou Outils) : trois onglets. **Dates à corriger** : fiches datées autrement que le dernier jour du mois (cochées d'avance, correction sans risque), fiches dont le bulletin indique un autre mois (à vérifier, non cochées), dates absentes. **Mois manquants** : calculés après correction des dates. **Mois en double**. « Corriger les dates cochées » applique, recalcule la conservation, range et renomme les fichiers. Aucun apprentissage n'est créé par cette correction.
 
 ## Version 14.4 (29/12/2026)
 - **Regrouper des types** : bouton 🗂 à droite des filtres de la liste des documents (aussi dans « Plus d'actions » et Outils). Les types formés d'un autre type + le nom de l'émetteur (« Fiche de paie BUREAU 2000 SYSTEMS ») sont proposés d'avance ; vous pouvez regrouper n'importe quel type dans un autre. Les imports suivants utilisent directement le type regroupé.
