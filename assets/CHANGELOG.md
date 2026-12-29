@@ -1,5 +1,8 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 14.8 (29/12/2026)
+- Étiquettes et sujet dès l'import : la fenêtre de validation a un champ « Étiquettes (pour la recherche) » (avec la liste des étiquettes existantes) et un « Sujet / dossier » ; les étiquettes saisies sont proposées d'avance au prochain document du même style. Colonne « Étiquettes » dans le tableau de validation. Nouveau « Plus d'actions › Ajouter des étiquettes aux documents sélectionnés ».
+- Tableau de validation : colonne « Style » et bouton « 🔁 Style… » pour changer le style d'une ligne ; le bouton « Changer de style » de « Détails… » (et l'apprentissage) fonctionne enfin dans ce mode (il était sans effet).
 ## 14.7 (29/12/2026)
 - Documents déjà classés intacts (réglage activé par défaut, Outils › « Documents déjà classés ») : un changement ne s'applique qu'aux prochains imports. Plus de proposition de relire les documents du même style après une correction de date / valeur / client, ni de recalculer les durées après une modification de règle, ni d'offres au démarrage (ranger par année, apprendre sur les documents existants, renommer la bibliothèque, recalcul des durées). Les actions lancées volontairement (Relire un champ, Appliquer les règles, Recalculer, Regrouper les types, Contrôler mes fiches de paie, Renommer tous mes fichiers...) restent disponibles.
 ## 14.6 (29/12/2026)

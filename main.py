@@ -2025,6 +2025,23 @@ class ValidateDialog(QDialog):
             self.client_note = label(a["client_reason"], "muted"); self.client_note.setWordWrap(True); form.addRow("", self.client_note)
         for k, w in self.extra.items():
             if k != "client": form.addRow(k, w)
+        default_tags = ""
+        try: default_tags = a.get("tags") or (db.meta_get(f"style_tags_{a['template_id']}", "") if a.get("template_id") else "")
+        except Exception: log_exception("Etiquettes du style")
+        self.tags_edit = QLineEdit(default_tags); self.tags_edit.setPlaceholderText("ex. garantie, impôts 2026, voiture (séparées par des virgules)"); tag_row = QHBoxLayout(); tag_row.setContentsMargins(0, 0, 0, 0); tag_row.addWidget(self.tags_edit, 1)
+        try: existing_tags = [t_["name"] for t_ in db.tag_all()]
+        except Exception: existing_tags = []
+        if existing_tags:
+            cb_t = QComboBox(); cb_t.setMinimumWidth(150); cb_t.addItem("Étiquettes existantes…", None)
+            for n_ in existing_tags: cb_t.addItem(n_, n_)
+            cb_t.activated.connect(lambda i_, cb=cb_t: self.add_tag(cb.itemData(i_))); tag_row.addWidget(cb_t)
+        tw = QWidget(); tw.setLayout(tag_row); form.addRow("Étiquettes (pour la recherche)", tw)
+        self.subject_box = QComboBox(); self.subject_box.setEditable(True); self.subject_box.addItem("(aucun)")
+        try:
+            for s_ in db.subject_all(): self.subject_box.addItem(s_["name"])
+        except Exception: log_exception("Sujets")
+        self.subject_box.setCurrentText(a.get("subject") or "(aucun)"); form.addRow("Sujet / dossier", self.subject_box)
+        if default_tags and not a.get("tags") and a.get("template_id"): form.addRow("", label("↺ Étiquettes reprises du dernier document de ce style : modifiez-les si besoin.", "muted"))
         lay.addLayout(form); self.dest = label("", "muted"); lay.addWidget(self.dest)
         lay.addWidget(label("⚖ Durée de conservation légale (Service-Public.gouv.fr)", "h2"))
         f2 = make_form()
@@ -2091,6 +2108,11 @@ class ValidateDialog(QDialog):
             if not tid and not txt.startswith("🧠"): b.setEnabled(False)
             r.addWidget(b)
         r.addStretch(); v.addLayout(r); lay.addWidget(box)
+
+    def add_tag(self, name):
+        if not name: return
+        cur = core.split_tags(self.tags_edit.text())
+        if name.lower() not in [t.lower() for t in cur]: self.tags_edit.setText(", ".join(cur + [name]))
 
     def start_learn(self, act):
         """Apprentissage pendant l'import : on ferme ce formulaire, l'action s'execute, le document est relu avec ce qui vient d'etre appris, puis le formulaire se reaffiche."""
@@ -2163,7 +2185,8 @@ class ValidateDialog(QDialog):
         return dict(title=self.title.text(), category=self.category.currentText(), doc_type=self.doc_type.text(), issuer=self.issuer.text(), number=self.number.text(),
                     amount=self.amount.text(), date=iso or self.date.text(), year=y, month=m, layout=core.DEFAULT_LAYOUT,
                     rule_id=self.rule_box.currentData() or "", event_date=self.event_edit.text().strip(),
-                    fields={k: w.text() for k, w in self.extra.items()})
+                    fields={k: w.text() for k, w in self.extra.items()}, tags=self.tags_edit.text().strip(),
+                    subject=("" if (self.subject_box.currentText() or "").strip() in ("", "(aucun)") else self.subject_box.currentText().strip()))
 
 
 def make_rule_box(selected=""):
@@ -3686,7 +3709,7 @@ class MainWindow(QMainWindow):
         bm = QPushButton("Plus d'actions"); bm.setObjectName("secondary"); menu = QMenu(bm)
         for lab_, fn_ in (("Voir l'original", self.open_original), ("Retoucher...", self.retouch_selected), ("Relire (OCR)", self.reprocess_selected), ("🎨  Changer de style...", self.apply_style_selected),
                           ("🧠  Apprentissage...", self.open_learning), ("Ouvrir le dossier", self.open_folder), ("Modifier en lot...", self.bulk_edit), ("▶  Reprendre le classement en attente", self.resume_pending),
-                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui), ("📋  Contrôler mes fiches de paie...", self.payslip_audit_ui), ("🕘  Points de restauration...", self.restore_points_ui)):
+                          ("📈  Synthèse mensuelle...", self.show_summary), ("🕳  Trous dans mes séries...", self.show_gaps), ("✔  Documents classés automatiquement...", self.open_auto_review), ("🗂  Regrouper des types de documents...", self.merge_types_ui), ("📋  Contrôler mes fiches de paie...", self.payslip_audit_ui), ("🕘  Points de restauration...", self.restore_points_ui), ("🏷  Ajouter des étiquettes aux documents sélectionnés...", self.quick_tags)):
             menu.addAction(lab_, fn_)
         for title_, entries_ in (("📅  Relire un champ", (("Les dates...", self.fix_dates), ("Les valeurs finales...", lambda: self.fix_fields("amount")), ("Les clients...", lambda: self.fix_fields("client")), ("Les numéros...", lambda: self.fix_fields("number")),
                                                           ("Les émetteurs...", lambda: self.fix_fields("issuer")), ("Les rappels d'échéance...", self.upc_detect))),
@@ -5503,7 +5526,8 @@ class MainWindow(QMainWindow):
     def pending_values(self, a):
         return {"title": a.get("title") or Path(a["original_name"]).stem, "category": a.get("category") or "Divers", "doc_type": a.get("doc_type") or "Document", "issuer": a.get("issuer") or "",
                 "number": a.get("number") or "", "amount": a.get("amount") or "", "date": a.get("date") or "", "year": a.get("year") or "", "month": a.get("month") or "",
-                "fields": a.get("fields") or {}, "rule_id": a.get("rule_id") or "", "layout": core.DEFAULT_LAYOUT}
+                "fields": a.get("fields") or {}, "rule_id": a.get("rule_id") or "", "layout": core.DEFAULT_LAYOUT,
+                "tags": a.get("tags") or (self.db.meta_get(f"style_tags_{a['template_id']}", "") if a.get("template_id") else ""), "subject": a.get("subject") or ""}
 
     def resume_pending(self):
         rows = self.db.conn.execute("SELECT * FROM documents WHERE status='en attente'").fetchall()
@@ -5558,6 +5582,7 @@ class MainWindow(QMainWindow):
         if str(vals.get("date") or "") != str(a.get("date") or ""): b.update(date=vals["date"], year=vals.get("year", ""), month=vals.get("month", ""))
         cl = (vals.get("fields") or {}).get("client", "")
         if cl and cl != (a.get("fields") or {}).get("client", ""): b.setdefault("fields", {})["client"] = cl
+        b["tags"], b["subject"] = vals.get("tags", ""), vals.get("subject", "")
         b["learn_note"] = {"zones": "zones du style mises à jour", "value": "valeur finale apprise", "learning": "apprentissage du style revu", "history": "historique du style consulté"}.get(act, "")
         return b
 
@@ -5887,6 +5912,44 @@ class MainWindow(QMainWindow):
             w_ = self.table.columnWidth(j); widths.append(w_ if (not self.table.isColumnHidden(j) and w_ >= 60) else (old[j] if j < len(old) else self.DOC_COL_WIDTHS[j]))
         self.settings.setValue("doc_col_widths", json.dumps(widths)); self.settings.setValue("doc_col_hidden", json.dumps([j for j in range(len(self.DOC_COLS)) if self.table.isColumnHidden(j)]))
 
+    def quick_tags(self):
+        """Étiquettes rapides sur les documents sélectionnés : elles servent à la recherche (zone de recherche, filtre « Étiquette », phrases)."""
+        ids = self.selected_ids()
+        if not ids: QMessageBox.information(self, "Étiquettes", "Sélectionnez un ou plusieurs documents (Ctrl ou Maj + clic)."); return
+        known = ", ".join(t["name"] for t in self.db.tag_all()[:25])
+        txt, ok = QInputDialog.getText(self, "Ajouter des étiquettes", f"Étiquettes à ajouter à {len(ids)} document(s), séparées par des virgules" + (f"\n(existantes : {known})" if known else "") + " :")
+        tags = core.split_tags(txt) if ok else []
+        if not tags: return
+        self.db.tag_apply(ids, add=tags); self.refresh(); self.statusBar().showMessage(f"Étiquette(s) « {', '.join(tags)} » ajoutée(s) à {len(ids)} document(s).", 6000)
+
+    def apply_vals_to_a(self, a_, vals_):
+        return dict(a_, doc_type=vals_["doc_type"], issuer=vals_["issuer"], number=vals_["number"], amount=vals_["amount"], date=vals_["date"], year=vals_.get("year", ""), month=vals_.get("month", ""),
+                    category=vals_["category"], fields=vals_.get("fields") or {}, tags=vals_.get("tags", ""), subject=vals_.get("subject", ""))
+
+    def batch_details(self, a_, vals_):
+        """Fenêtre complète d'une ligne du tableau (changement de style et apprentissage compris). Retourne (valeurs, analyse) ou None."""
+        cur = self.apply_vals_to_a(a_, vals_)
+        while True:
+            d_ = ValidateDialog(self, self.db, cur, 1, 1); res = d_.exec()
+            if getattr(d_, "learned_now", False): self.relearn_rest = True
+            if res == ValidateDialog.RESTYLE:
+                v_ = d_.values(); cur = self.restyle_import(cur, 1, 1); cur["tags"], cur["subject"] = v_.get("tags", ""), v_.get("subject", ""); continue
+            if res == ValidateDialog.LEARN: cur = self.learn_during_import(d_, cur, 1, 1); continue
+            if res == QDialog.Accepted:
+                try: cur["coherence"] = core.coherence_issues(cur.get("text", ""), cur.get("doc_type"), cur.get("amount"), cur.get("date"))
+                except Exception: cur["coherence"] = []
+                return d_.values(), cur
+            return None
+
+    def batch_restyle(self, a_, vals_):
+        """Change le style d'une ligne du tableau : choix du style, relecture du document ; None si annulé."""
+        cur = self.apply_vals_to_a(a_, vals_); b = self.restyle_import(cur, 1, 1)
+        if b is cur: return None
+        b["near_dup"] = a_.get("near_dup")
+        try: b["coherence"] = core.coherence_issues(b.get("text", ""), b.get("doc_type"), b.get("amount"), b.get("date"))
+        except Exception: b["coherence"] = []
+        return b
+
     def commit_document(self, a, vals, dlg=None, auto=False):
         """Classe un document valide (formulaire, tableau ou classement automatique) : insertion, regles, champs, apprentissage, confiance du style. Retourne 1 si le style a ete renforce."""
         reinforced = 0
@@ -5915,6 +5978,11 @@ class MainWindow(QMainWindow):
                 self.db.record_field_feedback("number", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("number", ""), vals.get("number", ""), "import")
                 self.db.record_field_feedback("issuer", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("issuer", ""), vals.get("issuer", ""), "import")
                 self.db.record_trust(a, vals)                                                  # serie de lectures justes du style, champ par champ
+                tags = core.split_tags(vals.get("tags", ""))
+                if tags: self.db.tag_apply([did], tags)                                          # étiquettes saisies à l'import : utilisables dans la recherche et les filtres
+                if a.get("template_id") and not auto and (tags or dlg is not None): self.db.meta_set(f"style_tags_{a['template_id']}", ", ".join(tags))      # proposées au prochain document de ce style
+                sub = (vals.get("subject") or "").strip()
+                if sub: self.db.subject_set([did], self.db.subject_id_by_name(sub))
                 self.db.detect_reminders(did)
                 if auto: self.db.auto_mark(did, "classé automatiquement")
                 picked_ = getattr(dlg, "picked_zones", {}) or {}
@@ -5998,7 +6066,7 @@ class MainWindow(QMainWindow):
                 if res == ValidateDialog.LEARN:
                     a = self.learn_during_import(dlg, a, i, len(valid)); continue
                 if res == ValidateDialog.RESTYLE:
-                    a = self.restyle_import(a, i, len(valid)); continue
+                    v_ = dlg.values(); a = self.restyle_import(a, i, len(valid)); a["tags"], a["subject"] = v_.get("tags", ""), v_.get("subject", ""); continue
                 if res != ValidateDialog.RETOUCH: break
                 st = ScanStudio(self, a["path"])
                 if st.exec() == QDialog.Accepted and st.result_path:
@@ -6016,15 +6084,11 @@ class MainWindow(QMainWindow):
                 else: self.db.insert_document(a, dlg.values(), "en attente"); later += 1
             else: skipped += 1
         if batch:
-            def details(a_, vals_):
-                a2 = dict(a_, doc_type=vals_["doc_type"], issuer=vals_["issuer"], number=vals_["number"], amount=vals_["amount"], date=vals_["date"], year=vals_.get("year", ""), month=vals_.get("month", ""), category=vals_["category"], fields=vals_.get("fields") or {})
-                d_ = ValidateDialog(self, self.db, a2, 1, 1)
-                return d_.values() if d_.exec() == QDialog.Accepted else None
-            bd = ui14.BatchValidateDialog(self, self.db, batch, self.pending_values, PdfPreview, details)
+            bd = ui14.BatchValidateDialog(self, self.db, batch, self.pending_values, PdfPreview, self.batch_details, self.batch_restyle)
             if bd.exec() == QDialog.Accepted:
                 chosen = {id(r["a"]): r for r in bd.result_rows}
-                for a_ in batch:
-                    r_ = chosen.get(id(a_))
+                for d_ in bd.docs:                                                           # état final de chaque ligne (le style d'une ligne a pu changer)
+                    a_, r_ = d_["a"], chosen.get(id(d_["a"]))
                     try:
                         if r_: reinforced += self.commit_document(a_, r_["vals"], None); ok += 1
                         else: self.db.insert_document(a_, self.pending_values(a_), "en attente"); later += 1

@@ -1,4 +1,4 @@
-Journal de build 14.7 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 14.8 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -263,4 +263,8 @@ Journal de build 14.7 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 
 === 14.7 ===
 [OK] reglage « documents existants intacts » (defaut actif) : pas de relecture des similaires apres correction, pas de recalcul apres modification de regle, offres de demarrage inhibees ; degel -> comportement precedent (interface simulee) ; 128 tests
+[NON EXECUTE] Qt reel
+
+=== 14.8 ===
+[OK] etiquettes + sujet a l'import (formulaire, tableau, auto), reprise par style, style d'une ligne du tableau (restyle), details avec changement de style / apprentissage dans le tableau, etiquettes rapides ; 128 tests ; interface simulee
 [NON EXECUTE] Qt reel

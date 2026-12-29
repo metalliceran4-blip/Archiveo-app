@@ -1,11 +1,15 @@
-# Archiveo 14.7
+# Archiveo 14.8
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.7.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_14.8.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 14.8 (29/12/2026)
+- **Étiquettes et sujet à l'import** : champ « Étiquettes (pour la recherche) » et « Sujet / dossier » dans la fenêtre de validation et le tableau ; reprises d'avance pour le même style. Recherche : tapez l'étiquette dans la zone de recherche, ou utilisez « Filtres ▾ › Étiquette » (la colonne « Étiquettes » se réaffiche par clic droit sur l'en-tête de la liste). « Plus d'actions › Ajouter des étiquettes aux documents sélectionnés ».
+- **Style d'un document** : à l'import « 🔁 Changer de style » (ou « Rattacher à un style connu »), en tableau « 🔁 Style… », après l'import « 🎨 Changer de style... » dans la liste des documents.
 
 ## Version 14.7 (29/12/2026)
 - **Documents déjà classés intacts** (Outils › « Documents déjà classés », activé par défaut) : les documents existants sont considérés comme justes ; un changement ne s'applique qu'aux prochains imports. Archiveo ne propose plus de relire les autres documents du style après une correction, de recalculer les durées après une modification de règle, ni (au démarrage) de ranger / renommer / réapprendre sur la bibliothèque existante. Vos actions explicites restent disponibles dans « Plus d'actions » et Outils.

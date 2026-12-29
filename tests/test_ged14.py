@@ -281,6 +281,7 @@ class TestTableau(unittest.TestCase):
         self.assertEqual((v["issuer"], v["date"], v["year"], v["month"], v["category"]), ("Orange", "2025-03-05", "2025", "03", "Telephone"))
         self.assertEqual(v["amount"], core_amount("1 234,50"))
         self.assertEqual(v["fields"], {"client": "Jean"}); self.assertEqual(base["issuer"], "EDF")        # la base n'est pas modifiee
+        self.assertEqual(ged14.batch_vals_from_cells(base, {"tags": " garantie, voiture "})["tags"], "garantie, voiture")
         self.assertEqual(ged14.batch_vals_from_cells(base, {"date": "n'importe quoi"})["date"], "n'importe quoi")
 
 

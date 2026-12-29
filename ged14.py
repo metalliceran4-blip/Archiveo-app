@@ -782,7 +782,7 @@ def batch_vals_from_cells(base, cells):
     """Valeurs d'un document apres edition d'une ligne du tableau. cells : {'doc_type','issuer','date','number','amount','category'} (texte). La date accepte AAAA-MM-JJ ou JJ/MM/AAAA."""
     v = dict(base)
     v["fields"] = dict(base.get("fields") or {})
-    for k in ("doc_type", "issuer", "number", "category"):
+    for k in ("doc_type", "issuer", "number", "category", "tags"):
         if k in cells:
             v[k] = str(cells[k]).strip()
     if "amount" in cells:

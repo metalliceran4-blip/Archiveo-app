@@ -223,47 +223,50 @@ class IntegrityDialog(QDialog):
 
 # ---------------------------------------------------------------- validation en tableau
 class BatchValidateDialog(QDialog):
-    """Valider plusieurs documents d'un coup : un tableau (corrigez les cellules), l'aperçu du PDF de la ligne, les documents sûrs déjà cochés."""
-    COLS = ["✔", "Confiance", "Fichier", "Type", "Émetteur", "Date", "Numéro", "Valeur", "Rangement", "Remarque"]
+    """Valider plusieurs documents d'un coup : un tableau (corrigez les cellules), l'aperçu du PDF de la ligne, les documents sûrs déjà cochés. Style, type, étiquettes : modifiables ligne par ligne."""
+    COLS = ["✔", "Confiance", "Fichier", "Style", "Type", "Émetteur", "Date", "Numéro", "Valeur", "Rangement", "Étiquettes", "Remarque"]
     ICON = {0: "🟢 sûr", 1: "🟠 à vérifier", 2: "🔴 doute"}
-    EDIT = {3: "doc_type", 4: "issuer", 5: "date", 6: "number", 7: "amount", 8: "category"}
+    EDIT = {4: "doc_type", 5: "issuer", 6: "date", 7: "number", 8: "amount", 9: "category", 10: "tags"}
 
-    def __init__(self, parent, db, docs, make_vals, preview_cls, details_fn):
-        super().__init__(parent); self.db, self.make_vals, self.details_fn, self.result_rows = db, make_vals, details_fn, []
-        self.setWindowTitle(f"Valider {len(docs)} documents en tableau"); fit(self, 1500, 820, 1000, 560)
-        outer = QHBoxLayout(self); left = QVBoxLayout(); outer.addLayout(left, 7)
-        left.addWidget(label("Corrigez les cellules si besoin, cochez les documents à classer. Les 🟢 sûrs sont cochés d'avance ; les 🟠 et 🔴 demandent un coup d'œil. Les lignes non cochées sont mises « en attente » (rien n'est perdu). « Détails » ouvre la fenêtre complète d'un document. Ctrl+Entrée : classer les lignes cochées.", "muted"))
+    def __init__(self, parent, db, docs, make_vals, preview_cls, details_fn, restyle_fn=None):
+        super().__init__(parent); self.db, self.make_vals, self.details_fn, self.restyle_fn, self.result_rows = db, make_vals, details_fn, restyle_fn, []
+        self.setWindowTitle(f"Valider {len(docs)} documents en tableau"); fit(self, 1600, 820, 1100, 560)
+        outer = QHBoxLayout(self); left = QVBoxLayout(); outer.addLayout(left, 8)
+        left.addWidget(label("Corrigez les cellules si besoin (type, émetteur, date, valeur, rangement, étiquettes), cochez les documents à classer. Les 🟢 sûrs sont cochés d'avance ; les 🟠 et 🔴 demandent un coup d'œil. Les lignes non cochées sont mises « en attente » (rien n'est perdu). « 🔁 Style… » change le style de la ligne ; « Détails… » ouvre la fenêtre complète. Ctrl+Entrée : classer les lignes cochées.", "muted"))
         self.t = QTableWidget(0, len(self.COLS)); self.t.setHorizontalHeaderLabels(self.COLS); self.t.setSelectionBehavior(QAbstractItemView.SelectRows); self.t.verticalHeader().setVisible(False)
-        for j, w_ in enumerate((34, 100, 200, 100, 140, 95, 100, 90, 110)): self.t.setColumnWidth(j, w_)
+        for j, w_ in enumerate((34, 100, 190, 150, 100, 140, 95, 100, 90, 110, 150)): self.t.setColumnWidth(j, w_)
         self.t.horizontalHeader().setStretchLastSection(True); left.addWidget(self.t, 1)
         self.only_doubt = QCheckBox("N'afficher que les documents à vérifier ou en doute"); self.only_doubt.toggled.connect(self.apply_filter); left.addWidget(self.only_doubt)
         self.docs = []
-        for a in docs:
-            try: dec = db.auto_decision(a, sample_every=0, count=False)
-            except Exception: log_exception("Niveau de confiance"); dec = {"auto": False, "reasons": []}
-            self.docs.append({"a": a, "vals": make_vals(a), "level": ged14.batch_level(a, dec), "note": ged14.batch_note(a, dec)})
+        for a in docs: self.docs.append(self.make_doc(a, make_vals(a)))
         self.t.blockSignals(True)
         for d in self.docs: self.add(d)
         self.t.blockSignals(False)
         r = QHBoxLayout()
-        for txt, fn, sec in (("Cocher les 🟢 sûrs", self.check_sure, True), ("Tout cocher", lambda: self.check_all(True), True), ("Tout décocher", lambda: self.check_all(False), True), ("Détails…", self.details, True), ("Annuler (tout ignorer)", self.reject, True), ("✔ Classer les lignes cochées", self.accept, False)):
+        for txt, fn, sec in (("Cocher les 🟢 sûrs", self.check_sure, True), ("Tout cocher", lambda: self.check_all(True), True), ("Tout décocher", lambda: self.check_all(False), True), ("🔁 Style…", self.restyle, True), ("Détails…", self.details, True), ("Annuler (tout ignorer)", self.reject, True), ("✔ Classer les lignes cochées", self.accept, False)):
             b = QPushButton(txt); b.clicked.connect(fn)
             if sec: b.setObjectName("secondary")
             r.addWidget(b)
         left.addLayout(r)
-        self.preview = preview_cls(); self.preview.setMinimumWidth(380); outer.addWidget(self.preview, 4)
+        self.preview = preview_cls(); self.preview.setMinimumWidth(360); outer.addWidget(self.preview, 3)
         self.t.currentCellChanged.connect(lambda cur, _c, _p, _q: self.show_preview(cur))
         sc = QShortcut(QKeySequence("Ctrl+Return"), self); sc.activated.connect(self.accept)
         if self.docs: self.t.selectRow(0); self.show_preview(0)
 
-    def add(self, d):
-        i = self.t.rowCount(); self.t.insertRow(i); v, a = d["vals"], d["a"]
-        chk = QTableWidgetItem(""); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable); chk.setCheckState(Qt.Checked if d["level"] == 0 else Qt.Unchecked); self.t.setItem(i, 0, chk)
-        for j, txt in ((1, self.ICON[d["level"]]), (2, a["original_name"]), (9, d["note"])):
-            it = QTableWidgetItem(txt); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, j, it)
-        self.fill(i, v)
+    def make_doc(self, a, vals):
+        try: dec = self.db.auto_decision(a, sample_every=0, count=False)
+        except Exception: log_exception("Niveau de confiance"); dec = {"auto": False, "reasons": []}
+        return {"a": a, "vals": vals, "level": ged14.batch_level(a, dec), "note": ged14.batch_note(a, dec)}
 
-    def fill(self, i, v):
+    def add(self, d):
+        i = self.t.rowCount(); self.t.insertRow(i)
+        chk = QTableWidgetItem(""); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable); chk.setCheckState(Qt.Checked if d["level"] == 0 else Qt.Unchecked); self.t.setItem(i, 0, chk)
+        self.fill(i, d)
+
+    def fill(self, i, d):
+        a, v = d["a"], d["vals"]
+        for j, txt in ((1, self.ICON[d["level"]]), (2, a["original_name"]), (3, (a.get("template_name") or "—") if a.get("template_id") else "— aucun —"), (11, d["note"])):
+            it = QTableWidgetItem(txt); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, j, it)
         for j, k in self.EDIT.items(): self.t.setItem(i, j, QTableWidgetItem(str(v.get(k) or "")))
 
     def apply_filter(self, on):
@@ -285,11 +288,21 @@ class BatchValidateDialog(QDialog):
         d = self.docs[i]
         return ged14.batch_vals_from_cells(d["vals"], {k: (self.t.item(i, j).text() if self.t.item(i, j) else "") for j, k in self.EDIT.items()})
 
+    def replace_doc(self, i, a, vals):
+        keep = self.t.item(i, 0).checkState() if self.t.item(i, 0) else Qt.Unchecked
+        self.docs[i] = self.make_doc(a, vals); self.t.item(i, 0).setCheckState(Qt.Checked if self.docs[i]["level"] == 0 else keep); self.fill(i, self.docs[i]); self.show_preview(i)
+
+    def restyle(self):
+        i = self.t.currentRow()
+        if not 0 <= i < len(self.docs) or self.restyle_fn is None: return
+        vals = self.row_vals(i); b = self.restyle_fn(self.docs[i]["a"], vals)
+        if b is not None: self.replace_doc(i, b, self.make_vals(dict(b, tags=vals.get("tags", ""), subject=vals.get("subject", ""))))
+
     def details(self):
         i = self.t.currentRow()
         if not 0 <= i < len(self.docs): return
-        nv = self.details_fn(self.docs[i]["a"], self.row_vals(i))
-        if nv: self.docs[i]["vals"] = nv; self.fill(i, nv)
+        res = self.details_fn(self.docs[i]["a"], self.row_vals(i))
+        if res: self.replace_doc(i, res[1], res[0])
 
     def accept(self):
         self.result_rows = []
