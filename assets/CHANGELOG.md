@@ -1,11 +1,13 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 15.4 (30/12/2026)
+- Mode « Réinitialiser tout » (Outils › Sécurité, page Contrôles) : on coche ce qui est remis à zéro (documents et base avec styles et apprentissage, réglages, caches, sauvegardes, anciens journaux) ou on choisit « Tout », « Documents et styles seulement », « Caches seulement ». Confirmation en tapant REINITIALISER. Archiveo redémarre et fait le travail au démarrage, quand aucun fichier n'est ouvert : les anciennes données sont déplacées dans Data/Reinitialisation_AAAAMMJJ_HHMMSS (rien n'est supprimé, sauf case « supprimer définitivement »). Les sauvegardes ne sont jamais cochées d'avance. Message de fin au démarrage.
 ## 15.3 (29/12/2026)
-- Traitement plus rapide des scans : avec l'archivage embelli, la page nettoyée est lue d'abord et la lecture brute est supprimée quand la première est bonne (une lecture IA de moins par page) ; pas de lecture en double d'une même version nettoyée ; relecture ciblée des dates / valeurs / clients : seconde lecture en noir et blanc seulement si la première n'a rien donné, durée limitée à 9 s au lieu de 14 s ; temps de lecture de chaque page noté dans le journal.
-- Cache de lecture sur disque (Data/Base/CacheLecture, 800 Mo maximum) : un fichier déjà lu avec les mêmes réglages (moteur, précision, mode) n'est pas relu — réimport des mêmes scans quasi instantané.
-- Importer : « ✂ Découper et retoucher... » (page Importer et menu du tableau de bord) : on choisit un PDF qui contient plusieurs documents, on place les coupures, chaque document est retouché en lot (réglage unique, original conservé si la lecture n'est pas meilleure, compte rendu fichier par fichier) puis importé.
+- Traitement plus rapide des scans : avec l'archivage embelli, la page nettoyée est lue d'abord et la lecture brute est supprimée quand la première est bonne ; pas de lecture en double ; relecture ciblée plus courte (9 s au lieu de 14 s, noir et blanc seulement si besoin) ; temps de lecture de chaque page dans le journal.
+- Cache de lecture sur disque (Data/Base/CacheLecture, 800 Mo maximum) : un fichier déjà lu avec les mêmes réglages n'est pas relu.
+- Importer : « ✂ Découper et retoucher... » : coupures choisies sur un PDF qui contient plusieurs documents, puis retouche en lot de chaque document et import.
 ## 15.2 (29/12/2026)
-- Correction du démarrage : la 15.1 ne se lançait plus (AttributeError : les pages « Importer » et « Contrôles » avaient été supprimées du code par erreur en 14.9). Les deux pages sont recréées. Le message d'erreur du démarrage indique maintenant la cause. Test de structure (tests/test_structure.py) : toute méthode ou attribut utilisé par la fenêtre principale doit exister.
+- Correction du démarrage : les pages « Importer » et « Contrôles », supprimées par erreur en 14.9, sont recréées ; le message d'erreur du démarrage indique la cause ; test de structure (tests/test_structure.py).
 ## 15.1 (29/12/2026)
 - Six nouveaux thèmes (Paramètres › Thème) : Ardoise, Sable, Lavande, Corail, Contraste clair et Contraste élevé (noir et jaune, pour une meilleure lisibilité). Ils s'ajoutent à Turquoise, Clair, Sombre, Bleu nuit et Forêt.
 ## 15.0 (29/12/2026)

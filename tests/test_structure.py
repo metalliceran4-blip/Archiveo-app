@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Structure de main.py : chaque methode ou attribut utilise par la fenetre principale existe (une page supprimee par erreur empechait le demarrage en 15.1)."""
-import ast, unittest
+import ast, re, unittest
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "main.py"
@@ -30,6 +30,16 @@ class TestStructure(unittest.TestCase):
         used = {n.attr for n in ast.walk(self.cls) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self" and "_" in n.attr}
         missing = sorted(u for u in used if u not in self.defs and u not in self.assigned and not u.startswith(DYNAMIQUES))
         self.assertEqual(missing, [])
+
+    def test_fonctions_core_utilisees_par_main_existent(self):
+        """core.xxx appele par main.py : defini dans core.py (ou greffe depuis ged14 / ged15)."""
+        names = set()
+        for f in ("core.py", "ged14.py", "ged15.py"):
+            src = (SRC.parent / f).read_text(encoding="utf-8")
+            names |= set(re.findall(r"^(?:def|class)\s+(\w+)", src, re.M)) | set(re.findall(r"^(\w+)\s*=", src, re.M)) | set(re.findall(r"\bcore\.(\w+)\s*=", src))
+        used = set(re.findall(r"\bcore\.([A-Za-z_]\w*)", SRC.read_text(encoding="utf-8")))
+        reserve = {"fitz", "os", "np", "Image", "DIRS", "DATA", "APP"}
+        self.assertEqual(sorted(u for u in used if u not in names and u not in reserve and not u.startswith("_")), [])
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 15.3 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 15.4 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "15.3"
+APP_VERSION = "15.4"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -127,6 +127,103 @@ log("=" * 60)
 log(f"{APP_NAME} {APP_VERSION} - demarrage | Python {platform.python_version()} | {platform.platform()}")
 log(f"Racine : {APP} | Donnees : {DATA} | Journal : {LOG_FILE}")
 cleanup_tmp()
+
+# ================================================================== REINITIALISATION (mode « tout remettre a zero »)
+RESET_NOTICE = ""
+RESET_FILE = DATA / "reinitialisation.json"
+RESET_SCOPES = {
+    "docs": ("Documents, base de données, styles et apprentissage", lambda: [DIRS["base"], DIRS["lib"], DIRS["orig"]]),
+    "settings": ("Réglages et préférences (prénom, thème, dossier surveillé...)", lambda: [DIRS["config"]]),
+    "caches": ("Caches de lecture et fichiers temporaires", lambda: [DIRS["base"] / "CacheLecture", DIRS["tmp"]]),
+    "backups": ("Sauvegardes déjà créées", lambda: [DIRS["backup"]]),
+    "logs": ("Anciens journaux", lambda: [DIRS["journaux"]]),
+}
+
+
+def reset_sizes():
+    out = {}
+    for k, (_, f) in RESET_SCOPES.items():
+        n = size = 0
+        for d in f():
+            for p in (d.rglob("*") if d.exists() else []):
+                if p.is_file():
+                    try:
+                        size += p.stat().st_size; n += 1
+                    except OSError:
+                        pass
+        out[k] = (n, size)
+    return out
+
+
+def schedule_reset(scopes, permanent=False, wait_pid=None):
+    """Programme la reinitialisation : elle est faite au prochain demarrage, quand plus aucun fichier n'est ouvert."""
+    scopes = [s for s in scopes if s in RESET_SCOPES]
+    if not scopes:
+        raise ValueError("Rien à réinitialiser : cochez au moins une case.")
+    RESET_FILE.write_text(json.dumps({"scopes": scopes, "permanent": bool(permanent), "pid": wait_pid, "date": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+    log(f"Reinitialisation programmee : {', '.join(scopes)}{' (definitive)' if permanent else ''}")
+
+
+def _pid_running(pid):
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x100000, False, int(pid))
+        if not h:
+            return False
+        r = k.WaitForSingleObject(h, 0); k.CloseHandle(h)
+        return r == 0x102
+    except Exception:
+        return False
+
+
+def _move_with_retry(src, dst, tries=20):
+    for _ in range(tries):
+        try:
+            shutil.move(str(src), str(dst)); return True
+        except Exception:
+            time.sleep(0.5)
+    return False
+
+
+def apply_pending_reset():
+    """Au demarrage : met de cote (ou supprime) ce qui a ete demande, recree les dossiers vides, laisse un message."""
+    global RESET_NOTICE
+    if not RESET_FILE.exists():
+        return None
+    try:
+        job = json.loads(RESET_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        RESET_FILE.unlink(missing_ok=True); return None
+    pid, t0 = job.get("pid"), time.time()
+    while pid and pid != os.getpid() and _pid_running(pid) and time.time() - t0 < 25:
+        time.sleep(0.4)                                            # on attend la fermeture complete de l'ancienne fenetre
+    scopes = [s for s in RESET_SCOPES if s in job.get("scopes", [])]
+    dirs = []
+    for s in scopes:
+        dirs += [d for d in RESET_SCOPES[s][1]()]
+    dirs = [d for d in dirs if d.exists() and not any(o != d and o in d.parents for o in dirs)]     # un dossier deja contenu dans un autre n'est pas deplace deux fois
+    dest = DATA / f"Reinitialisation_{datetime.now():%Y%m%d_%H%M%S}"
+    failed = []
+    for d in dirs:
+        target = dest / d.relative_to(DATA); target.parent.mkdir(parents=True, exist_ok=True)
+        if not _move_with_retry(d, target):
+            failed.append(str(d))
+    for d in DIRS.values():
+        d.mkdir(parents=True, exist_ok=True)
+    perm = bool(job.get("permanent"))
+    if perm and dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    RESET_FILE.unlink(missing_ok=True)
+    labels = ", ".join(RESET_SCOPES[s][0].split(" (")[0] for s in scopes)
+    RESET_NOTICE = f"Réinitialisation terminée : {labels}.\n\n" + ("Les anciennes données ont été supprimées définitivement." if perm else f"Les anciennes données sont conservées dans :\n{dest}\n(supprimez ce dossier pour libérer de la place, ou récupérez-y des fichiers).")
+    if failed:
+        RESET_NOTICE += "\n\nNon réinitialisé (fichiers utilisés par un autre programme) :\n" + "\n".join(failed)
+    log(f"Reinitialisation appliquee : {labels} ; dossier {dest if not perm else '(supprime)'} ; echecs {failed}")
+    return RESET_NOTICE
+
+
+apply_pending_reset()
 
 try:
     try:

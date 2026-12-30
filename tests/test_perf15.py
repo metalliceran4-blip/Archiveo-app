@@ -28,17 +28,17 @@ class TestCacheLecture(unittest.TestCase):
         got = K.read_cache_get(self.f)
         self.assertEqual((got["text"], got["ocr"], got["info"]), ("Facture EDF", True, "p.1 : nettoyé"))
         self.assertEqual(Path(got["work_path"]).read_bytes(), b"%PDF propre")
-        Path(got["work_path"]).unlink()                                               # le consommateur peut supprimer sa copie : le cache reste
+        Path(got["work_path"]).unlink()
         self.assertIsNotNone(K.read_cache_get(self.f))
 
     def test_reglage_ou_contenu_different_nouvelle_lecture(self):
         K.read_cache_put(self.f, self.rd())
         K.AI_PRECISION = "max" if self.prec != "max" else "standard"
-        self.assertIsNone(K.read_cache_get(self.f))                                    # précision changée : on relit
+        self.assertIsNone(K.read_cache_get(self.f))
         K.AI_PRECISION = self.prec
         self.assertIsNotNone(K.read_cache_get(self.f))
         self.f.write_bytes(b"%PDF scan 2")
-        self.assertIsNone(K.read_cache_get(self.f))                                    # autre contenu : on relit
+        self.assertIsNone(K.read_cache_get(self.f))
 
     def test_sans_pdf_nettoye(self):
         K.read_cache_put(self.f, self.rd(work=False))
@@ -50,7 +50,7 @@ class TestCacheLecture(unittest.TestCase):
         size = max(p.stat().st_size for p in K.read_cache_dir().glob("*.json"))
         K.read_cache_prune(limit=size * 2 + 1)
         self.assertEqual(len(list(K.read_cache_dir().glob("*.json"))), 2)
-        self.assertIsNone(K.read_cache_get(self.d / "s0.pdf")); self.assertIsNotNone(K.read_cache_get(self.d / "s3.pdf"))      # les plus récentes restent
+        self.assertIsNone(K.read_cache_get(self.d / "s0.pdf")); self.assertIsNotNone(K.read_cache_get(self.d / "s3.pdf"))
 
     def test_analyze_pdf_utilise_le_cache(self):
         import inspect

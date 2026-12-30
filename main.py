@@ -3296,6 +3296,30 @@ class SplitDialog(QDialog):
         s, k = self.plan(); return core.split_pdf(self.path, s, k, DIRS["tmp"] / f"lot_{datetime.datetime.now():%Y%m%d_%H%M%S}")
 
 
+class ResetDialog(QDialog):
+    """Réinitialiser Archiveo : on choisit ce qui est remis à zéro. Par défaut, les anciennes données sont déplacées dans un dossier « Reinitialisation_... » (rien n'est supprimé)."""
+
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("Réinitialiser Archiveo"); fit_screen(self, 680, 560)
+        lay = QVBoxLayout(self)
+        intro = label("Remettez Archiveo à zéro, en entier ou en partie. Archiveo redémarre ensuite. Par défaut, les anciennes données sont déplacées dans un dossier « Reinitialisation_... » de votre dossier de données : rien n'est supprimé, vous pouvez les retrouver ou supprimer ce dossier plus tard.", "muted"); intro.setWordWrap(True); lay.addWidget(intro)
+        sizes = core.reset_sizes(); self.boxes = {}
+        for k, (lab, _) in core.RESET_SCOPES.items():
+            n, size = sizes[k]; cb = QCheckBox(f"{lab}  -  {n} fichier(s), {size / 1e6:.0f} Mo"); cb.setChecked(k in ("docs", "settings", "caches")); lay.addWidget(cb); self.boxes[k] = cb
+        row = QHBoxLayout()
+        for txt, keys in (("Tout (comme à la première installation)", ("docs", "settings", "caches", "logs")), ("Documents et styles seulement", ("docs", "caches")), ("Caches seulement", ("caches",))):
+            b = QPushButton(txt); b.setObjectName("secondary"); b.clicked.connect(lambda _=False, ks=keys: [cb_.setChecked(k_ in ks) for k_, cb_ in self.boxes.items()]); row.addWidget(b)
+        lay.addLayout(row)
+        self.perm = QCheckBox("Supprimer définitivement au lieu de mettre de côté (impossible à annuler)"); lay.addWidget(self.perm)
+        warn = label("Les sauvegardes ne sont pas cochées : gardez-les, elles permettent de tout retrouver. Un réglage réinitialisé vous redemande votre prénom au démarrage.", "muted"); warn.setWordWrap(True); lay.addWidget(warn)
+        lay.addStretch()
+        r = QHBoxLayout(); r.addStretch(); cl = QPushButton("Annuler"); cl.setObjectName("secondary"); cl.clicked.connect(self.reject)
+        ok = QPushButton("🧨  Réinitialiser..."); ok.clicked.connect(self.accept); r.addWidget(cl); r.addWidget(ok); lay.addLayout(r)
+
+    def scopes(self):
+        return [k for k, cb in self.boxes.items() if cb.isChecked()]
+
+
 class EmailDialog(QDialog):
     """Enregistrer un e-mail sans connecter la boite : fichier .eml / .msg, ou texte copie-colle."""
 
@@ -4760,6 +4784,7 @@ class MainWindow(QMainWindow):
     def startup_data_checks(self):
         try:
             if core.DATA_NOTICE: QMessageBox.warning(self, "Dossier de données inaccessible", core.DATA_NOTICE)
+            if core.RESET_NOTICE: QMessageBox.information(self, "Réinitialisation", core.RESET_NOTICE); core.RESET_NOTICE = ""
             gone = core.finish_pending_cleanup()
             if gone: QMessageBox.information(self, "Ancien dossier supprimé", f"L'ancien dossier de données a été supprimé après vérification :\n{gone}")
             n = self.db.relink_paths()
@@ -5056,9 +5081,12 @@ class MainWindow(QMainWindow):
         r.addWidget(b1); r.addWidget(b0); r.addWidget(b4); r.addWidget(b5); r.addWidget(b2); r.addWidget(b3); r.addStretch(); v3.addLayout(r)
         self.diag_table = QTableWidget(0, 3); self.diag_table.setHorizontalHeaderLabels(["Contrôle", "État", "Détail"]); self.diag_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.diag_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.diag_table.setMinimumHeight(240); v3.addWidget(self.diag_table, 1); l.addWidget(c3, 1)
+        crs = card(); vrs = QVBoxLayout(crs); vrs.addWidget(label("Réinitialiser Archiveo", "h2"))
+        lrs = label("Remet à zéro les documents et la base (styles et apprentissage compris), les réglages et les caches, en entier ou en partie. Les anciennes données sont mises de côté dans un dossier « Reinitialisation_... » : rien n'est supprimé sauf si vous le demandez.", "muted"); lrs.setWordWrap(True); vrs.addWidget(lrs)
+        brs = QPushButton("🧨  Réinitialiser..."); brs.setObjectName("secondary"); brs.clicked.connect(self.reset_all_ui); vrs.addWidget(brs); l.addWidget(crs)
         self.diag_rows = []
         groups = (("Général", ("À propos", "Affichage", "Documents déjà classés", "Verrouillage")), ("Classement", ("Classement automatique", "Un seul style", "Apprentissage", "Destinataires", "Échéances")),
-                  ("Fichiers", ("Rangement des fichiers", "Nom des fichiers", "Dossier surveillé")), ("Sécurité", ("Points de restauration", "Configuration", "Archive autonome")), ("Diagnostic", ("Diagnostic",)))
+                  ("Fichiers", ("Rangement des fichiers", "Nom des fichiers", "Dossier surveillé")), ("Sécurité", ("Points de restauration", "Configuration", "Archive autonome", "Réinitialiser")), ("Diagnostic", ("Diagnostic",)))
         try:                                                                                          # page épurée : les cartes sont rangées par onglets
             widgets = []
             for _ in range(200):
@@ -6130,7 +6158,8 @@ class MainWindow(QMainWindow):
                                              ("⚖", "Relire et comparer", "Relire les documents et choisir les différences à appliquer.", "Comparer...", self.reread_compare_ui))),
                   ("Sécurité", (("🛡", "Intégrité de l'archive", "Fichiers présents, taille, PDF lisibles, empreinte SHA-256.", "Contrôler...", self.open_integrity),
                                 ("🕘", "Points de restauration", "Revenir à l'état de la base avant un changement.", "Ouvrir...", self.restore_points_ui),
-                                ("🧪", "Fiabilité de la lecture", "Mesure la qualité de lecture sur vos documents.", "Lancer...", self.reliability_check))))
+                                ("🧪", "Fiabilité de la lecture", "Mesure la qualité de lecture sur vos documents.", "Lancer...", self.reliability_check),
+                                ("🧨", "Réinitialiser Archiveo", "Remettre à zéro les documents, les styles, les réglages ou les caches. Les anciennes données sont mises de côté.", "Réinitialiser...", self.reset_all_ui))))
         for title, items in groups:
             g.addWidget(label(title, "h2"))
             for start in range(0, len(items), 4):
@@ -6142,6 +6171,22 @@ class MainWindow(QMainWindow):
                 g.addLayout(row)
         g.addStretch()
         return sc
+
+    def reset_all_ui(self):
+        """Mode « tout réinitialiser » : choix de ce qui est remis à zéro, confirmation par un mot à taper, puis redémarrage ; le travail est fait au démarrage suivant (aucun fichier n'est alors ouvert)."""
+        if self.worker_busy(): return
+        dlg = ResetDialog(self)
+        if dlg.exec() != QDialog.Accepted: return
+        scopes = dlg.scopes()
+        if not scopes: return
+        names = ", ".join(core.RESET_SCOPES[s][0].split(" (")[0] for s in scopes)
+        txt, ok = QInputDialog.getText(self, "Confirmer la réinitialisation", f"Vous allez réinitialiser : {names}.\n" + ("Suppression DÉFINITIVE, impossible à annuler.\n" if dlg.perm.isChecked() else "Les anciennes données seront mises de côté, pas supprimées.\n") + "\nTapez REINITIALISER pour confirmer :")
+        if not ok or core.fold(txt).strip().upper() != "REINITIALISER":
+            QMessageBox.information(self, "Réinitialiser", "Réinitialisation annulée : rien n'a été modifié."); return
+        try: core.schedule_reset(scopes, dlg.perm.isChecked(), core.os.getpid())
+        except Exception as e: log_exception("Reinitialisation"); QMessageBox.warning(self, "Réinitialiser", str(e)); return
+        QMessageBox.information(self, "Réinitialiser", "Archiveo va redémarrer et remettre à zéro ce qui est coché.")
+        self.restart_app()
 
     def show_document(self, doc_id):
         """Ouvre la liste des documents sans aucun filtre et sélectionne le document demandé."""
