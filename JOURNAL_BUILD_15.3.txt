@@ -1,4 +1,4 @@
-Journal de build 15.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 15.3 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -281,6 +281,6 @@ Journal de build 15.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] six themes ajoutes au dictionnaire THEMES (memes cles que les themes existants) ; tests inchanges
 [NON EXECUTE] rendu reel Qt des themes
 
-=== 15.2 ===
-[OK] pages Importer et Controles recreees ; controle statique AST : aucune methode de MainWindow manquante (test_structure) ; tests de logique ; pages construites en interface simulee
-[NON EXECUTE] demarrage complet avec le vrai Qt et Windows
+=== 15.2 / 15.3 ===
+[OK] pages Importer et Controles recreees ; test de structure AST ; scan_page : une lecture IA de moins (logique testee avec fausses lectures) ; cache de lecture disque (aller-retour, reglages, purge) ; rescue_field_text plus court ; Decouper et retoucher (methodes verifiees par le test de structure)
+[NON EXECUTE] gains de temps reels (PyMuPDF et moteurs OCR absents de l'environnement de build) ; Qt et Windows reels

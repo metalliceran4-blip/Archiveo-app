@@ -1,15 +1,20 @@
-# Archiveo 15.2
+# Archiveo 15.3
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.2.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.3.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
 
+## Version 15.3 (29/12/2026) : plus rapide, et « Découper et retoucher » à l'import
+- **Lecture des scans plus rapide** : page nettoyée lue d'abord (la lecture brute n'est faite que si elle est insuffisante), pas de lecture en double, relecture ciblée plus courte. Les durées de chaque page sont dans le journal.
+- **Cache de lecture** (Data/Base/CacheLecture, 800 Mo maximum, les plus anciennes lectures sont supprimées d'abord) : un fichier déjà lu avec les mêmes réglages n'est jamais relu. Si vous changez la précision de l'IA ou le mode de lecture, il est relu.
+- **✂ Découper et retoucher** (page Importer, menu du tableau de bord) : un PDF contenant plusieurs documents est coupé là où vous le décidez, chaque document est retouché (original conservé si la lecture n'est pas meilleure) puis importé.
+- Pour aller plus vite encore : Paramètres › précision de l'IA « Standard » (la précision « Maximale » ralentit fortement chaque lecture).
+
 ## Version 15.2 (29/12/2026) : correction du démarrage
-- **La 15.1 ne démarrait pas** : les pages « Importer » et « Contrôles » manquaient dans le code (supprimées par erreur en 14.9). Elles sont recréées et un test de structure vérifie désormais que toutes les méthodes appelées existent. Le message d'erreur au démarrage affiche la cause.
-- **Si votre Archiveo 15.1 ne démarre plus** : fermez-le, recopiez la sauvegarde `14.8_...` faite par la mise à jour (dossier de données) dans le dossier d'installation, ou réinstallez avec l'installateur 15.2.
+- La 15.1 ne démarrait pas : pages « Importer » et « Contrôles » supprimées par erreur en 14.9, recréées ; un test de structure empêche ce type d'oubli ; le message d'erreur affiche la cause.
 
 ## Version 15.1 (29/12/2026)
 - **Six nouveaux thèmes** : Ardoise, Sable, Lavande, Corail, Contraste clair, Contraste élevé (Paramètres › Thème).

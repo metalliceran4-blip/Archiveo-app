@@ -1,9 +1,11 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 15.3 (29/12/2026)
+- Traitement plus rapide des scans : avec l'archivage embelli, la page nettoyée est lue d'abord et la lecture brute est supprimée quand la première est bonne (une lecture IA de moins par page) ; pas de lecture en double d'une même version nettoyée ; relecture ciblée des dates / valeurs / clients : seconde lecture en noir et blanc seulement si la première n'a rien donné, durée limitée à 9 s au lieu de 14 s ; temps de lecture de chaque page noté dans le journal.
+- Cache de lecture sur disque (Data/Base/CacheLecture, 800 Mo maximum) : un fichier déjà lu avec les mêmes réglages (moteur, précision, mode) n'est pas relu — réimport des mêmes scans quasi instantané.
+- Importer : « ✂ Découper et retoucher... » (page Importer et menu du tableau de bord) : on choisit un PDF qui contient plusieurs documents, on place les coupures, chaque document est retouché en lot (réglage unique, original conservé si la lecture n'est pas meilleure, compte rendu fichier par fichier) puis importé.
 ## 15.2 (29/12/2026)
-- Correction du démarrage : la 15.1 ne se lançait plus (« Le logiciel n'a pas pu démarrer », AttributeError : les pages « Importer » et « Contrôles » avaient été supprimées du code par erreur en 14.9). Les deux pages sont recréées (Importer : PDF, dossier, lot avec retouche, scanner, téléphone, e-mail, glisser-déposer, dossier surveillé, derniers documents ; Contrôles : à vérifier, classés automatiquement, fiches de paie, mois manquants, synthèse, fiabilité et un seul style par type, types et rangements, relire et comparer, intégrité, points de restauration).
-- Le message d'erreur du démarrage indique maintenant la cause (type et message de l'erreur) en plus du chemin du journal.
-- Nouveau test de structure (tests/test_structure.py) : toute méthode appelée par la fenêtre principale doit exister, pour qu'une suppression par erreur soit détectée avant la livraison.
+- Correction du démarrage : la 15.1 ne se lançait plus (AttributeError : les pages « Importer » et « Contrôles » avaient été supprimées du code par erreur en 14.9). Les deux pages sont recréées. Le message d'erreur du démarrage indique maintenant la cause. Test de structure (tests/test_structure.py) : toute méthode ou attribut utilisé par la fenêtre principale doit exister.
 ## 15.1 (29/12/2026)
 - Six nouveaux thèmes (Paramètres › Thème) : Ardoise, Sable, Lavande, Corail, Contraste clair et Contraste élevé (noir et jaune, pour une meilleure lisibilité). Ils s'ajoutent à Turquoise, Clair, Sombre, Bleu nuit et Forêt.
 ## 15.0 (29/12/2026)

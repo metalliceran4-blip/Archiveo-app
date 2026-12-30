@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 15.2 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 15.3 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "15.2"
+APP_VERSION = "15.3"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -625,6 +625,9 @@ def best_orientation(gray, base_score):
     return best_k
 
 
+FAST_BEAUTY = True          # lecture de la page nettoyée d'abord (une lecture IA de moins quand elle est bonne)
+
+
 def scan_page(page, mode=None):
     """Lit une page scannee : brut -> nettoye -> noir et blanc, garde le meilleur. En mode 'embelli' (archivage), la
     version nettoyee est preferee. Retourne un dict avec text, score, method, pdf (PDF consultable)."""
@@ -632,9 +635,17 @@ def scan_page(page, mode=None):
     gray = render_gray(page)
     if is_blank(gray):
         return {"text": "", "pdf": None, "score": 1.0, "method": "page vide", "angle": 0.0, "rot": 0}
+    beauty = ARCHIVE_ENHANCED and mode != "never" and np is not None
+    pre = None
+    if beauty and FAST_BEAUTY:
+        img0, angle0 = enhance(gray, binarize=False)               # archivage embelli : on lit d'abord la page nettoyée ; si elle est bien lue, la lecture brute est inutile (une lecture IA en moins)
+        c0 = ocr_pack(img0, "nettoyé")
+        c0.update(angle=angle0, rot=0)
+        if c0["score"] >= GOOD_OCR:
+            return finalize_pdf(_name_best(c0))
+        pre = (img0, angle0, c0)
     raw = ocr_pack(gray, "brut")
     raw.update(angle=0.0, rot=0)
-    beauty = ARCHIVE_ENHANCED and mode != "never" and np is not None
     if mode == "never" or np is None or (mode == "auto" and raw["score"] >= GOOD_OCR and not beauty):
         return finalize_pdf(raw)
     rot, base = 0, gray
@@ -643,9 +654,12 @@ def scan_page(page, mode=None):
         if rot:
             base = gray.rotate(rot, expand=True, fillcolor=255)
     cands = [] if rot else [raw]
-    img1, angle = enhance(base, binarize=False)
-    c1 = ocr_pack(img1, "nettoyé")
-    c1.update(angle=angle, rot=rot)
+    if pre is not None and not rot:
+        img1, angle, c1 = pre                                      # déjà lue : pas de seconde lecture identique
+    else:
+        img1, angle = enhance(base, binarize=False)
+        c1 = ocr_pack(img1, "nettoyé")
+        c1.update(angle=angle, rot=rot)
     cands.append(c1)
     if c1["score"] < GOOD_OCR:
         img2, _ = enhance(base, binarize=True, angle=angle)
@@ -653,6 +667,10 @@ def scan_page(page, mode=None):
         c2.update(angle=angle, rot=rot)
         cands.append(c2)
     best = max(cands, key=lambda c: c["score"] + (0.08 if beauty and c is not raw else 0.0))
+    return finalize_pdf(_name_best(best))
+
+
+def _name_best(best):
     parts = [best["method"]]
     if best["rot"]:
         parts.append(f"pivoté {best['rot']}°")
@@ -660,7 +678,7 @@ def scan_page(page, mode=None):
         parts.append(f"redressé {best['angle']:.1f}°")
     parts.append("moteur " + ("IA" if best.get("engine") == "ai" else "Tesseract"))
     best["method"] = ", ".join(parts)
-    return finalize_pdf(best)
+    return best
 
 
 def _image_cover(page):
@@ -685,9 +703,9 @@ def read_document(doc):
     for i, page in enumerate(doc):
         if needs_ocr(page) and ocr_possible():
             try:
-                r = scan_page(page)
+                t_page = time.time(); r = scan_page(page)
                 texts.append(r["text"]); pdfs.append(r["pdf"]); scores.append(r["score"]); scanned = True
-                infos.append(f"p.{i + 1} : {r['method']} (qualité {r['score']:.0%})")
+                infos.append(f"p.{i + 1} : {r['method']} (qualité {r['score']:.0%}, {time.time() - t_page:.1f} s)")
                 continue
             except Exception:
                 log_exception(f"OCR page {i + 1}")
@@ -715,6 +733,66 @@ def read_document(doc):
 
 
 READ_CACHE = {}
+READ_CACHE_MAX_BYTES = 800 * 1024 * 1024
+
+
+def read_cache_dir():
+    d = DIRS["base"] / "CacheLecture"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def read_cache_key(path):
+    """Cle de cache d'une lecture : contenu du fichier + moteur, precision, mode et langue (un reglage change = nouvelle lecture)."""
+    sig = f"{AI_MODE}|{AI_PRECISION}|{SCAN_MODE}|{ARCHIVE_ENHANCED}|{OCR_LANG}|{FAST_BEAUTY}|1"
+    return hashlib.sha256((sha256_file(path) + "|" + sig).encode()).hexdigest()[:40]
+
+
+def read_cache_get(path):
+    """Lecture (texte, OCR, PDF nettoye) deja faite pour ce fichier : retournee sans refaire l'OCR (reimport, relance)."""
+    try:
+        k = read_cache_key(path); j = read_cache_dir() / f"{k}.json"
+        if not j.exists():
+            return None
+        rd = json.loads(j.read_text(encoding="utf-8")); wp = ""
+        if rd.pop("has_work", False):
+            src = read_cache_dir() / f"{k}.pdf"
+            if not src.exists():
+                return None
+            wp = str(DIRS["tmp"] / f"work_{uuid.uuid4().hex[:10]}.pdf"); shutil.copyfile(src, wp)
+        os.utime(j, None); rd["work_path"] = wp
+        log(f"Lecture retrouvee en cache : {Path(path).name}")
+        return rd
+    except Exception:
+        log_exception("Cache de lecture")
+        return None
+
+
+def read_cache_put(path, rd):
+    try:
+        k = read_cache_key(path); d = read_cache_dir()
+        data = {x: rd[x] for x in ("text", "ocr", "score", "info")}
+        data["has_work"] = bool(rd.get("work_path") and Path(rd["work_path"]).exists())
+        if data["has_work"]:
+            shutil.copyfile(rd["work_path"], d / f"{k}.pdf")
+        (d / f"{k}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        read_cache_prune()
+    except Exception:
+        log_exception("Cache de lecture : ecriture")
+
+
+def read_cache_prune(limit=None):
+    """Garde le cache sous la limite de taille : les lectures les plus anciennes sont supprimees d'abord."""
+    limit = READ_CACHE_MAX_BYTES if limit is None else limit
+    files = [p for p in read_cache_dir().glob("*") if p.is_file()]
+    total = sum(p.stat().st_size for p in files)
+    for p in sorted(files, key=lambda p: p.stat().st_mtime):
+        if total <= limit:
+            break
+        try:
+            total -= p.stat().st_size; p.unlink()
+        except OSError:
+            pass
 
 
 def working_copy(path):
@@ -872,7 +950,7 @@ def _date_lines(page, limit=8):
     return _field_lines(page, ("date",), limit)
 
 
-def rescue_field_text(doc, kinds=("date",), budget=14.0, max_pages=2):
+def rescue_field_text(doc, kinds=("date",), budget=9.0, max_pages=2):
     """Relit en detail (zoom x2, contraste, noir et blanc) les lignes de date / valeur / client d'un scan mal lu. Retourne un texte supplementaire a joindre pour chercher ces champs."""
     if fitz is None or Image is None or not ocr_possible():
         return ""
@@ -890,11 +968,16 @@ def rescue_field_text(doc, kinds=("date",), budget=14.0, max_pages=2):
                 img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
                 img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
                 img = ImageOps.autocontrast(img, cutoff=2)
-                for im in (img, img.point(lambda v: 255 if v > 150 else 0)):
+                need_digits = bool(set(kinds) & {"date", "amount"}); got = False
+                for variant in (0, 1):
+                    if variant and got:
+                        break                                      # lecture en noir et blanc seulement si la premiere n'a rien donne d'exploitable
+                    im = img if variant == 0 else img.point(lambda v: 255 if v > 150 else 0)
                     im = ImageOps.expand(im, border=40, fill=255)
                     txt = (ocr_pack(im, "zone", 600)["text"] or "").strip()
                     if txt and txt not in texts:
                         texts.append(txt)
+                    got = bool(re.search(r"\d{2}", txt)) if need_digits else len(txt) >= 6
             except Exception:
                 log_exception("Relecture ciblee d'une ligne")
     if texts:
@@ -902,7 +985,7 @@ def rescue_field_text(doc, kinds=("date",), budget=14.0, max_pages=2):
     return "\n".join(texts)
 
 
-def rescue_date_text(doc, budget=14.0, max_pages=2):
+def rescue_date_text(doc, budget=9.0, max_pages=2):
     return rescue_field_text(doc, ("date",), budget, max_pages)
 
 def heuristic(text, known_issuers=None, known_clients=None):
@@ -1095,7 +1178,11 @@ def analyze_pdf(path, templates, force_tpl_id=None, known_issuers=None, orig_pat
     src = fitz.open(path)
     rd = READ_CACHE.get(str(path))
     if rd is None:
-        rd = read_document(src)
+        rd = read_cache_get(path)
+        if rd is None:
+            rd = read_document(src)
+            if rd["ocr"]:
+                read_cache_put(path, rd)
         if rd["ocr"]:
             if len(READ_CACHE) >= 24:
                 READ_CACHE.pop(next(iter(READ_CACHE)), None)      # memoire bornee : on garde les 24 dernieres lectures

@@ -3659,7 +3659,7 @@ class MainWindow(QMainWindow):
             bm = QPushButton(txt); bm.setObjectName("quick"); menu = QMenu(bm)
             for lab_, fn_ in entries: menu.addAction(lab_, fn_)
             bm.setMenu(menu); row.addWidget(bm)
-        menu_btn("⬇  Importer", (("📄  Des PDF...", self.import_files), ("📁  Un dossier...", self.import_folder), ("✨  En lot, avec retouche...", self.import_retouch),
+        menu_btn("⬇  Importer", (("📄  Des PDF...", self.import_files), ("📁  Un dossier...", self.import_folder), ("✨  En lot, avec retouche...", self.import_retouch), ("✂  Découper et retoucher...", self.import_split_retouch),
                                  ("📱  Depuis mon téléphone...", self.phone_capture), ("✉  Un e-mail...", self.email_dialog)))
         menu_btn("🧰  Plus d'outils", (("✂  Découper un lot", self.split_batch), ("🖨  Feuille intercalaire", self.print_separator), ("💾  Sauvegarder maintenant", self.do_backup),
                                        ("🧪  Contrôle de fiabilité de la lecture", self.reliability_check), ("＋  Ajouter un rappel...", self.upc_add), ("🔍  Détecter les rappels", self.upc_detect), ("📅  Exporter les échéances (.ics)", self.upc_export)))
@@ -5560,6 +5560,25 @@ class MainWindow(QMainWindow):
             if d and not files: QMessageBox.information(self, "Import", "Aucun PDF trouvé dans ce dossier."); return
         else: return
         if not files: return
+        self.retouch_and_import(files)
+
+    def import_split_retouch(self):
+        """Importer en découpant : un PDF qui contient plusieurs documents est coupé (choix des coupures), puis chaque document est retouché avant d'être importé."""
+        if core.fitz is None: return
+        f, _ = QFileDialog.getOpenFileName(self, "PDF contenant plusieurs documents", "", "PDF (*.pdf)")
+        if not f: return
+        try: dlg = SplitDialog(self, self.db, f)
+        except Exception as e: log_exception("Decoupage : ouverture"); QMessageBox.warning(self, "Découper", str(e)); return
+        if dlg.exec() != QDialog.Accepted: return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: files = dlg.files()
+        except Exception as e:
+            QApplication.restoreOverrideCursor(); log_exception("Decoupage"); QMessageBox.warning(self, "Découper", f"Découpage impossible :\n{e}"); return
+        QApplication.restoreOverrideCursor(); self.db.log_action("découpage", None, f"{Path(f).name} : {len(files)} document(s), avec retouche")
+        self.retouch_and_import(files)
+
+    def retouch_and_import(self, files):
+        """Retouche en lot de ces fichiers (réglage unique, aperçu, original conservé si la lecture n'est pas meilleure), compte rendu, puis import."""
         st = ScanStudio(self, files[0], import_mode=True, batch=files); res = st.exec()
         if res == ScanStudio.RAW: self.start_scan(files); return
         if res != QDialog.Accepted: return
@@ -6064,6 +6083,7 @@ class MainWindow(QMainWindow):
         g.addWidget(label("Ajoutez des documents : Archiveo les lit, reconnaît leur style et vous demande de valider (ou les classe seul quand le style est sûr). Une confirmation détaillée s'affiche à la fin de chaque import.", "muted"))
         entries = (("📄", "Des PDF", "Choisir un ou plusieurs fichiers PDF.", self.import_files), ("📁", "Un dossier", "Importer tous les PDF d'un dossier, sous-dossiers compris.", self.import_folder),
                    ("✨", "En lot, avec retouche", "Retoucher les scans qui en ont besoin (original conservé si la lecture n'est pas meilleure), puis les importer.", self.import_retouch),
+                   ("✂", "Découper et retoucher", "Un PDF qui contient plusieurs documents : vous choisissez les coupures, chaque document est retouché puis importé.", self.import_split_retouch),
                    ("🖨", "Depuis le scanner", "Numériser avec l'imprimante multifonction.", self.scan_device), ("📱", "Depuis mon téléphone", "Photographier un document avec le téléphone.", self.phone_capture),
                    ("✉", "Un e-mail", "Importer un e-mail et ses pièces jointes.", self.email_dialog))
         for start in range(0, len(entries), 3):
@@ -6071,6 +6091,7 @@ class MainWindow(QMainWindow):
             for ic, t, d, fn in entries[start:start + 3]:
                 c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(f"{ic}  {t}", "h2")); v_.addWidget(label(d, "muted")); v_.addStretch()
                 b_ = QPushButton("Choisir..."); b_.clicked.connect(lambda _=False, f=fn: f()); v_.addWidget(b_); row.addWidget(c_, 1)
+            for _ in range(3 - len(entries[start:start + 3])): row.addStretch(1)
             g.addLayout(row)
         row = QHBoxLayout()
         cz = card(); lz = QVBoxLayout(cz); lz.addWidget(label("Glisser-déposer", "h2")); dz = DropZone(); dz.dropped.connect(self.import_dropped); dz.clicked.connect(self.import_files); lz.addWidget(dz); row.addWidget(cz, 2)
