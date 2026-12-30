@@ -32,14 +32,21 @@ class TestStructure(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_fonctions_core_utilisees_par_main_existent(self):
-        """core.xxx appele par main.py : defini dans core.py (ou greffe depuis ged14 / ged15)."""
+        """core.xxx appele par main.py : defini dans core.py (ou greffe depuis ged14 / ged15 / ged16)."""
         names = set()
-        for f in ("core.py", "ged14.py", "ged15.py"):
+        for f in ("core.py", "ged14.py", "ged15.py", "ged16.py"):
             src = (SRC.parent / f).read_text(encoding="utf-8")
             names |= set(re.findall(r"^(?:def|class)\s+(\w+)", src, re.M)) | set(re.findall(r"^(\w+)\s*=", src, re.M)) | set(re.findall(r"\bcore\.(\w+)\s*=", src))
         used = set(re.findall(r"\bcore\.([A-Za-z_]\w*)", SRC.read_text(encoding="utf-8")))
         reserve = {"fitz", "os", "np", "Image", "DIRS", "DATA", "APP"}
         self.assertEqual(sorted(u for u in used if u not in names and u not in reserve and not u.startswith("_")), [])
+
+    def test_methodes_de_la_base_utilisees_par_main_existent(self):
+        """db.memo_xxx appele par main.py : defini dans ged16.py."""
+        src16 = (SRC.parent / "ged16.py").read_text(encoding="utf-8")
+        defined = set(re.findall(r"^def (memo_\w+)", src16, re.M))
+        used = set(re.findall(r"\bdb\.(memo_\w+)", SRC.read_text(encoding="utf-8")))
+        self.assertEqual(sorted(used - defined), [])
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ try:
         QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QTextEdit, QFileDialog, QMessageBox, QInputDialog,
         QDialog, QFrame, QStackedWidget, QProgressBar, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
         QGraphicsSimpleTextItem, QAbstractItemView, QHeaderView, QFormLayout, QScrollArea, QTabWidget, QCheckBox,
-        QSlider, QSplitter, QSpinBox, QGraphicsPathItem, QMenu, QSystemTrayIcon)
+        QSlider, QSplitter, QSpinBox, QGraphicsPathItem, QMenu, QSystemTrayIcon, QCompleter)
 except Exception:
     log_exception("Impossible de charger PySide6")
     fatal_box(APP_NAME, f"Le composant d'interface (PySide6) est introuvable.\nVoir le journal :\n{LOG_FILE}")
@@ -99,6 +99,7 @@ def _make_style_css(t):
 
 import ged14                                  # noqa : tri de la liste (ged14.sort_documents)
 import ged15                                 # noqa : retouche en lot intelligente, un seul style par type, configuration, fiches autonomes, tableau de paie, relecture comparee
+import ged16                                 # noqa : mémoire de saisie (propositions, corrections apprises, recherches)
 import ui15                                   # noqa : fenetres Archiveo 15
 import ui14                                   # noqa : fenetres Archiveo 14 (controle, trous, historique des styles, synthese, integrite, tableau de validation)
 
@@ -1972,7 +1973,7 @@ class ValidateDialog(QDialog):
     LEARN = 7
 
     def __init__(self, parent, db, a, index, total):
-        super().__init__(parent); self.db, self.a = db, a; self.picked_zones = {}; self.picked_done = set(); self.learned_now = False; self.learn_action = ""
+        super().__init__(parent); self.db, self.a = db, a; self.memo_notes = db.memo_apply(a); self.picked_zones = {}; self.picked_done = set(); self.learned_now = False; self.learn_action = ""
         self.setWindowTitle(f"Où ranger ce document ? ({index}/{total})"); fit_screen(self, 1340, 900, 1000, 640)
         outer = QHBoxLayout(self)
         self.pdf_view = ComparePdfPreview(); load_doc_preview(self.pdf_view, a)
@@ -2002,6 +2003,8 @@ class ValidateDialog(QDialog):
         self.build_style_panel(lay)
         if a.get("learn_note"): self.set_learn_note("✔ Appris : " + a["learn_note"] + ". Le document a été relu avec ce nouvel apprentissage ; vos saisies sont conservées.")
         lay.addWidget(label(f"{a['pages']} page(s) - OCR : {'oui' if a['ocr'] else 'non'}", "muted"))
+        if self.memo_notes:
+            mn_ = label("🧠 Mémoire : " + " ; ".join(self.memo_notes), "step"); mn_.setWordWrap(True); lay.addWidget(mn_)
         if a.get("scan_info"):
             lay.addWidget(label("🧹 Mode vieux scans : " + a["scan_info"], "muted"))
         if a.get("low_conf"):
@@ -2024,6 +2027,7 @@ class ValidateDialog(QDialog):
         self.doc_type = QLineEdit(a["doc_type"]); self.issuer = QLineEdit(a["issuer"]); self.number = QLineEdit(a["number"]); self.amount = QLineEdit(a["amount"])
         self.date = QLineEdit(a["date"]); self.date.setPlaceholderText("AAAA-MM-JJ"); self.year = QLineEdit(a["year"]); self.month = QLineEdit(a["month"])
         self.extra = {k: QLineEdit(v) for k, v in a["fields"].items()}
+        attach_memory(self.title, db, "title"); attach_memory(self.doc_type, db, "doc_type"); attach_memory(self.issuer, db, "issuer")
         form.addRow("Titre", self.title); form.addRow("Rangement", row); form.addRow("Type", self.doc_type)
         form.addRow("Émetteur", self.alt_row(self.issuer, [(x, x) for x in a.get("issuer_alts", [])], a["issuer"])); ncands = a.get("number_cands") or [{"value": x, "label": ""} for x in a.get("number_alts", [])]
         form.addRow("Numéro", self.alt_row(self.number, [((f"{x['value']}   ·   {x['label']}" if x.get("label") else x["value"]), x["value"]) for x in ncands], a["number"]))
@@ -2045,7 +2049,7 @@ class ValidateDialog(QDialog):
         self.date_note = label(reason, "warn" if (near_today or a.get("date_weak")) else "muted"); self.date_note.setWordWrap(True)
         if reason: form.addRow("", self.date_note)
         form.addRow("Année", self.year); form.addRow("Mois", self.month)
-        self.extra.setdefault("client", QLineEdit(""))
+        self.extra.setdefault("client", QLineEdit("")); attach_memory(self.extra["client"], db, "client")
         client_row = self.alt_row(self.extra["client"], [(x, x) for x in a.get("client_alts", [])], self.extra["client"].text())
         b_pc = QPushButton("🎯 Sur le PDF"); b_pc.setObjectName("secondary"); b_pc.setToolTip("Sélectionner le client sur le PDF"); b_pc.clicked.connect(lambda: self.reselect_field("client")); client_row.layout().addWidget(b_pc)
         form.addRow("Client / destinataire", client_row)
@@ -2063,7 +2067,7 @@ class ValidateDialog(QDialog):
             cb_t = QComboBox(); cb_t.setMinimumWidth(150); cb_t.addItem("Étiquettes existantes…", None)
             for n_ in existing_tags: cb_t.addItem(n_, n_)
             cb_t.activated.connect(lambda i_, cb=cb_t: self.add_tag(cb.itemData(i_))); tag_row.addWidget(cb_t)
-        tw = QWidget(); tw.setLayout(tag_row); form.addRow("Étiquettes (pour la recherche)", tw)
+        attach_memory(self.tags_edit, db, "tags", multi=True); tw = QWidget(); tw.setLayout(tag_row); form.addRow("Étiquettes (pour la recherche)", tw)
         self.subject_box = QComboBox(); self.subject_box.setEditable(True); self.subject_box.addItem("(aucun)")
         try:
             for s_ in db.subject_all(): self.subject_box.addItem(s_["name"])
@@ -3296,6 +3300,82 @@ class SplitDialog(QDialog):
         s, k = self.plan(); return core.split_pdf(self.path, s, k, DIRS["tmp"] / f"lot_{datetime.datetime.now():%Y%m%d_%H%M%S}")
 
 
+class CommaCompleter(QCompleter):
+    """Propositions pour une liste séparée par des virgules (étiquettes) : on complète le dernier mot."""
+
+    def splitPath(self, path):
+        return [path.split(",")[-1].strip()]
+
+    def pathFromIndex(self, index):
+        w = self.widget(); txt = w.text() if w is not None else ""
+        base = txt.rsplit(",", 1)[0].strip() + ", " if "," in txt else ""
+        return base + str(index.data())
+
+
+def attach_memory(edit, db, field, multi=False):
+    """Mémoire de saisie : ce champ propose les valeurs déjà utilisées (les plus fréquentes d'abord)."""
+    try: vals = db.memo_suggest(field, "", 400)
+    except Exception: log_exception("Mémoire de saisie"); return
+    if not vals: return
+    comp = (CommaCompleter if multi else QCompleter)(vals, edit)
+    comp.setCaseSensitivity(Qt.CaseInsensitive); comp.setFilterMode(Qt.MatchContains); comp.setMaxVisibleItems(12); edit.setCompleter(comp)
+
+
+class MemoryDialog(QDialog):
+    """Mémoire de saisie : ce qu'Archiveo propose dans le formulaire d'import et dans la recherche, et les corrections apprises."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent); self.db = db; self.setWindowTitle("Mémoire de saisie"); fit_screen(self, 860, 640)
+        lay = QVBoxLayout(self)
+        intro = label("Chaque document classé alimente cette mémoire : titres, types, émetteurs, clients, étiquettes, sujets et recherches. Elle est proposée pendant la saisie (formulaire d'import) et dans les champs de recherche. Quand vous corrigez un émetteur ou un client lu de travers (par exemple « Nous Vous Recommandons » en « Bayer »), la correction est mémorisée et appliquée aux documents suivants.", "muted"); intro.setWordWrap(True); lay.addWidget(intro)
+        tabs = QTabWidget(); lay.addWidget(tabs, 1)
+        w1 = QWidget(); l1 = QVBoxLayout(w1); top = QHBoxLayout(); self.field_box = QComboBox()
+        for k, lab in ged16.FIELD_LABELS.items(): self.field_box.addItem(lab, k)
+        self.filter = QLineEdit(); self.filter.setPlaceholderText("Filtrer..."); top.addWidget(self.field_box); top.addWidget(self.filter, 1); l1.addLayout(top)
+        self.vals = QTableWidget(0, 3); self.vals.setHorizontalHeaderLabels(["Valeur", "Utilisations", "Dernière fois"]); self.vals.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.vals.setEditTriggers(QAbstractItemView.NoEditTriggers); self.vals.setSelectionBehavior(QAbstractItemView.SelectRows); l1.addWidget(self.vals, 1)
+        b_del = QPushButton("Oublier la valeur sélectionnée"); b_del.setObjectName("secondary"); b_del.clicked.connect(self.forget_value); l1.addWidget(b_del, alignment=Qt.AlignLeft)
+        tabs.addTab(w1, "Valeurs mémorisées")
+        w2 = QWidget(); l2 = QVBoxLayout(w2)
+        self.als = QTableWidget(0, 4); self.als.setHorizontalHeaderLabels(["Champ", "Lu dans le document", "Remplacé par", "Fois"]); self.als.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.als.setEditTriggers(QAbstractItemView.NoEditTriggers); self.als.setSelectionBehavior(QAbstractItemView.SelectRows); l2.addWidget(self.als, 1)
+        b_da = QPushButton("Oublier cette correction"); b_da.setObjectName("secondary"); b_da.clicked.connect(self.forget_alias); l2.addWidget(b_da, alignment=Qt.AlignLeft)
+        tabs.addTab(w2, "Corrections apprises")
+        self.stats = label("", "muted"); self.stats.setWordWrap(True); lay.addWidget(self.stats)
+        row = QHBoxLayout(); b_rb = QPushButton("↻  Reconstruire depuis mes documents"); b_rb.setObjectName("secondary"); b_rb.clicked.connect(self.rebuild)
+        cl = QPushButton("Fermer"); cl.clicked.connect(self.accept); row.addWidget(b_rb); row.addStretch(); row.addWidget(cl); lay.addLayout(row)
+        self.field_box.currentIndexChanged.connect(lambda *_: self.fill_vals()); self.filter.textChanged.connect(lambda *_: self.fill_vals())
+        self.fill_vals(); self.fill_alias()
+
+    def fill_vals(self):
+        self.vals.setRowCount(0)
+        for r in self.db.memo_list(self.field_box.currentData(), self.filter.text(), 800):
+            i = self.vals.rowCount(); self.vals.insertRow(i)
+            self.vals.setItem(i, 0, QTableWidgetItem(r["value"])); self.vals.setItem(i, 1, QTableWidgetItem(str(r["uses"]))); self.vals.setItem(i, 2, QTableWidgetItem((r["last"] or "")[:10]))
+        st = self.db.memo_stats()
+        self.stats.setText("  ·  ".join(f"{lab} : {st.get(k, 0)}" for k, lab in ged16.FIELD_LABELS.items()) + f"  ·  Corrections apprises : {st.get('alias', 0)}")
+
+    def fill_alias(self):
+        self.als.setRowCount(0)
+        for r in self.db.memo_alias_list():
+            i = self.als.rowCount(); self.als.insertRow(i)
+            for j, v in enumerate((ged16.ALIAS_LABELS.get(r["field"], r["field"]), r["raw"], r["value"], str(r["uses"]))): self.als.setItem(i, j, QTableWidgetItem(v))
+            self.als.item(i, 0).setData(Qt.UserRole, r["field"])
+
+    def forget_value(self):
+        row = self.vals.currentRow()
+        if row < 0: return
+        self.db.memo_forget(self.field_box.currentData(), self.vals.item(row, 0).text()); self.fill_vals()
+
+    def forget_alias(self):
+        row = self.als.currentRow()
+        if row < 0: return
+        self.db.memo_alias_forget(self.als.item(row, 0).data(Qt.UserRole), self.als.item(row, 1).text()); self.fill_alias(); self.fill_vals()
+
+    def rebuild(self):
+        n = self.db.memo_backfill(force=True); self.fill_vals(); QMessageBox.information(self, "Mémoire de saisie", f"Mémoire reconstruite depuis vos documents classés : {n} valeur(s) lue(s). Les recherches et les corrections apprises sont conservées.")
+
+
 class ResetDialog(QDialog):
     """Réinitialiser Archiveo : on choisit ce qui est remis à zéro. Par défaut, les anciennes données sont déplacées dans un dossier « Reinitialisation_... » (rien n'est supprimé)."""
 
@@ -3411,6 +3491,8 @@ class MainWindow(QMainWindow):
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
         QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt); QTimer.singleShot(6500, self.offer_one_style)
+        try: self.setup_memory()
+        except Exception: log_exception("Mémoire de saisie")
         self.watch_seen = set(json.loads(str(self.settings.value("watch_seen", "[]")) or "[]"))
         self.watch_timer = QTimer(self); self.watch_timer.setInterval(30000); self.watch_timer.timeout.connect(self.watch_tick); self.watch_timer.start()
         log(f"Fenetre principale prete en {time.time() - self._t_start:.1f} s ({self.db.stats()['total']} document(s))")
@@ -3467,7 +3549,7 @@ class MainWindow(QMainWindow):
     def build_topbar(self):
         bar = card(); l = QHBoxLayout(bar)
         self.global_search = QLineEdit(); self.global_search.setPlaceholderText("🔍  Rechercher (titre, contenu, émetteur, numéro)...")
-        self.global_search.returnPressed.connect(lambda: (self.doc_search.setText(self.global_search.text()), self.goto(1, "")))
+        self.global_search.returnPressed.connect(lambda: (self.remember_search(self.global_search.text()), self.doc_search.setText(self.global_search.text()), self.goto(1, "")))
         l.addWidget(self.global_search, 1)
         self.scan_btn = QPushButton("🖨 Scanner"); self.scan_btn.clicked.connect(self.scan_device); l.addWidget(self.scan_btn)
         self.update_btn = QPushButton("⬆ Mises à jour"); self.update_btn.setObjectName("secondary"); self.update_btn.clicked.connect(self.open_updates); l.addWidget(self.update_btn)
@@ -4185,6 +4267,8 @@ class MainWindow(QMainWindow):
         except Exception: log_exception("Echeances du tableau de bord")
         try: self.fill_import_page(s)
         except Exception: log_exception("Page Importer")
+        try: self.refresh_memory_model()
+        except Exception: log_exception("Mémoire de saisie : propositions")
         self.recent.clear()
         for r in s["recent"]:
             it = QListWidgetItem(f"📄 {r['title']}   -   importé le {r['imported_at'][:16].replace('T', ' ')}"); it.setData(Qt.UserRole, r["stored_path"]); self.recent.addItem(it)
@@ -6155,7 +6239,8 @@ class MainWindow(QMainWindow):
                   ("Styles et classement", (("📊", "Fiabilité des styles", "Part de lectures justes de chaque style.", "Voir...", self.reliability_ui),
                                              ("🧹", "Un seul style par type", "Fusionner les styles d'un même type de document.", "Simplifier...", self.styles_per_type_ui),
                                              ("🗂", "Types et rangements", "Choisir le rangement de chaque type de document.", "Ouvrir...", self.types_rangements_ui),
-                                             ("⚖", "Relire et comparer", "Relire les documents et choisir les différences à appliquer.", "Comparer...", self.reread_compare_ui))),
+                                             ("⚖", "Relire et comparer", "Relire les documents et choisir les différences à appliquer.", "Comparer...", self.reread_compare_ui),
+                                             ("🧠", "Mémoire de saisie", "Valeurs, corrections et recherches mémorisées : proposées dans le formulaire d'import et dans la recherche.", "Ouvrir...", self.memory_ui))),
                   ("Sécurité", (("🛡", "Intégrité de l'archive", "Fichiers présents, taille, PDF lisibles, empreinte SHA-256.", "Contrôler...", self.open_integrity),
                                 ("🕘", "Points de restauration", "Revenir à l'état de la base avant un changement.", "Ouvrir...", self.restore_points_ui),
                                 ("🧪", "Fiabilité de la lecture", "Mesure la qualité de lecture sur vos documents.", "Lancer...", self.reliability_check),
@@ -6187,6 +6272,29 @@ class MainWindow(QMainWindow):
         except Exception as e: log_exception("Reinitialisation"); QMessageBox.warning(self, "Réinitialiser", str(e)); return
         QMessageBox.information(self, "Réinitialiser", "Archiveo va redémarrer et remettre à zéro ce qui est coché.")
         self.restart_app()
+
+    # ----- mémoire de saisie
+    def setup_memory(self):
+        """Mémoire de saisie : les champs de recherche proposent les valeurs déjà utilisées et les recherches précédentes."""
+        try: self.db.memo_backfill()
+        except Exception: log_exception("Mémoire de saisie : reconstruction")
+        self.memo_comps = []
+        for w in (self.global_search, self.doc_search):
+            comp = QCompleter([], w); comp.setCaseSensitivity(Qt.CaseInsensitive); comp.setFilterMode(Qt.MatchContains); comp.setMaxVisibleItems(14); w.setCompleter(comp); self.memo_comps.append(comp)
+        self.doc_search.editingFinished.connect(lambda: self.remember_search(self.doc_search.text()))
+        self.refresh_memory_model()
+
+    def remember_search(self, q):
+        try: self.db.memo_search_remember(q)
+        except Exception: log_exception("Mémoire de saisie : recherche")
+
+    def refresh_memory_model(self):
+        if not getattr(self, "memo_comps", None): return
+        terms = self.db.memo_search_terms()
+        for comp in self.memo_comps: comp.model().setStringList(terms)
+
+    def memory_ui(self):
+        MemoryDialog(self, self.db).exec(); self.refresh_memory_model()
 
     def show_document(self, doc_id):
         """Ouvre la liste des documents sans aucun filtre et sélectionne le document demandé."""

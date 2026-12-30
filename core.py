@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 15.4 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 15.5 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "15.4"
+APP_VERSION = "15.5"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -7745,3 +7745,7 @@ try:
     import ged15  # noqa : modules Archiveo 15 (retouche en lot intelligente, familles, configuration, fiches autonomes, tableau de paie, relecture comparee)
 except Exception:
     log_exception("Chargement de ged15")
+try:
+    import ged16  # noqa : memoire de saisie (propositions, corrections apprises, recherches)
+except Exception:
+    log_exception("Chargement de ged16")

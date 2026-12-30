@@ -1,20 +1,23 @@
-# Archiveo 15.4
+# Archiveo 15.5
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.4.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.5.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
 
+## Version 15.5 (30/12/2026) : mémoire de saisie
+- **Propositions pendant la saisie** : dans le formulaire d'import, les champs Titre, Type, Émetteur, Client et Étiquettes proposent les valeurs déjà utilisées (les plus fréquentes d'abord). Cela évite les variantes (« Fiche de paie » / « Fiche de paie Laurent ») qui compliquent les recherches.
+- **Propositions dans la recherche** : la barre de recherche du haut et celle de la page Documents proposent vos dernières recherches, puis émetteurs, types, clients, étiquettes, sujets et titres.
+- **Corrections apprises** : quand vous corrigez un émetteur ou un client lu de travers, Archiveo le remplace tout seul aux documents suivants et l'indique (« 🧠 Mémoire »). Rétablir la lecture d'origine oublie la correction. Le type de document n'est jamais remplacé tout seul.
+- **Gestion** : page Contrôles › « 🧠 Mémoire de saisie » (valeurs, corrections, recherches ; oublier, reconstruire depuis les documents déjà classés). La reconstruction se fait automatiquement une fois au premier démarrage.
+
 ## Version 15.4 (30/12/2026) : réinitialiser tout
-- **Outils › Sécurité › « 🧨 Réinitialiser... »** (aussi dans la page Contrôles) : choisissez ce qui repart de zéro : documents et base (styles et apprentissage compris), réglages, caches, sauvegardes, anciens journaux. Boutons rapides : « Tout (comme à la première installation) », « Documents et styles seulement », « Caches seulement ».
-- **Sécurité** : confirmation en tapant REINITIALISER ; les sauvegardes ne sont jamais cochées d'avance ; par défaut rien n'est supprimé : les anciennes données sont déplacées dans `Data\Reinitialisation_AAAAMMJJ_HHMMSS` (instantané, sur le même disque) ; la case « supprimer définitivement » les efface.
-- **Fonctionnement** : Archiveo se ferme, redémarre, attend la fin de l'ancien processus puis déplace les dossiers (aucun fichier n'est ouvert à ce moment). Un message indique ce qui a été fait et où sont les anciennes données.
-- Dossier d'installation, langues OCR téléchargées, mises à jour et emplacement du dossier de données ne sont jamais touchés.
+- **Outils › Sécurité › « 🧨 Réinitialiser... »** (aussi dans la page Contrôles) : documents et base (styles et apprentissage compris), réglages, caches, sauvegardes, anciens journaux. Confirmation en tapant REINITIALISER ; sauvegardes jamais cochées d'avance ; par défaut les anciennes données sont déplacées dans `Data\Reinitialisation_AAAAMMJJ_HHMMSS` ; suppression définitive en option. Fait au redémarrage, quand aucun fichier n'est ouvert.
 
 ## Version 15.3 (29/12/2026) : plus rapide, et « Découper et retoucher »
-- Lecture des scans plus rapide (page nettoyée lue d'abord, pas de lecture en double, relecture ciblée plus courte), cache de lecture sur disque (800 Mo maximum), « ✂ Découper et retoucher » à l'import. Précision de l'IA « Standard » = lecture bien plus rapide.
+- Lecture des scans plus rapide, cache de lecture sur disque (800 Mo maximum), « ✂ Découper et retoucher » à l'import. Précision de l'IA « Standard » = lecture bien plus rapide.
 
 ## Version 15.2 (29/12/2026) : correction du démarrage
 - Pages « Importer » et « Contrôles » recréées, message d'erreur de démarrage avec la cause, test de structure.

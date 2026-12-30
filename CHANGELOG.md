@@ -1,13 +1,15 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 15.5 (30/12/2026)
+- Mémoire de saisie : chaque document classé mémorise ses titres, types, émetteurs, clients, étiquettes et sujets. Le formulaire d'import propose ces valeurs pendant la saisie (les plus utilisées d'abord ; étiquettes séparées par des virgules) ; les champs de recherche (barre du haut et page Documents) proposent émetteurs, types, clients, étiquettes, sujets, titres et recherches précédentes.
+- Corrections apprises : un émetteur ou un client corrigé à la main (« Nous Vous Recommandons » → « Bayer ») est remplacé automatiquement aux documents suivants avec un message « 🧠 Mémoire » dans le formulaire ; rétablir la lecture d'origine oublie la correction. Le type de document n'est jamais remplacé tout seul.
+- Page Contrôles › « 🧠 Mémoire de saisie » : voir, filtrer et oublier les valeurs et les corrections, reconstruire la mémoire depuis les documents déjà classés (faite une fois automatiquement).
 ## 15.4 (30/12/2026)
-- Mode « Réinitialiser tout » (Outils › Sécurité, page Contrôles) : on coche ce qui est remis à zéro (documents et base avec styles et apprentissage, réglages, caches, sauvegardes, anciens journaux) ou on choisit « Tout », « Documents et styles seulement », « Caches seulement ». Confirmation en tapant REINITIALISER. Archiveo redémarre et fait le travail au démarrage, quand aucun fichier n'est ouvert : les anciennes données sont déplacées dans Data/Reinitialisation_AAAAMMJJ_HHMMSS (rien n'est supprimé, sauf case « supprimer définitivement »). Les sauvegardes ne sont jamais cochées d'avance. Message de fin au démarrage.
+- Mode « Réinitialiser tout » (Outils › Sécurité, page Contrôles) : choix de ce qui est remis à zéro, confirmation en tapant REINITIALISER, anciennes données mises de côté dans Data/Reinitialisation_AAAAMMJJ_HHMMSS (suppression définitive en option), sauvegardes jamais cochées d'avance.
 ## 15.3 (29/12/2026)
-- Traitement plus rapide des scans : avec l'archivage embelli, la page nettoyée est lue d'abord et la lecture brute est supprimée quand la première est bonne ; pas de lecture en double ; relecture ciblée plus courte (9 s au lieu de 14 s, noir et blanc seulement si besoin) ; temps de lecture de chaque page dans le journal.
-- Cache de lecture sur disque (Data/Base/CacheLecture, 800 Mo maximum) : un fichier déjà lu avec les mêmes réglages n'est pas relu.
-- Importer : « ✂ Découper et retoucher... » : coupures choisies sur un PDF qui contient plusieurs documents, puis retouche en lot de chaque document et import.
+- Lecture des scans plus rapide (page nettoyée lue d'abord, pas de lecture en double, relecture ciblée plus courte), cache de lecture sur disque (800 Mo maximum), « ✂ Découper et retoucher » à l'import.
 ## 15.2 (29/12/2026)
-- Correction du démarrage : les pages « Importer » et « Contrôles », supprimées par erreur en 14.9, sont recréées ; le message d'erreur du démarrage indique la cause ; test de structure (tests/test_structure.py).
+- Correction du démarrage : pages « Importer » et « Contrôles » recréées, message d'erreur de démarrage avec la cause, test de structure.
 ## 15.1 (29/12/2026)
 - Six nouveaux thèmes (Paramètres › Thème) : Ardoise, Sable, Lavande, Corail, Contraste clair et Contraste élevé (noir et jaune, pour une meilleure lisibilité). Ils s'ajoutent à Turquoise, Clair, Sombre, Bleu nuit et Forêt.
 ## 15.0 (29/12/2026)
