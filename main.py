@@ -51,11 +51,19 @@ THEMES = {
 }
 
 
+try:
+    import themes_v16                                                # 16 : nouveaux themes (les onze themes d'origine sont conserves, « Turquoise » reste le theme par defaut)
+    THEMES.update({k: v for k, v in themes_v16.THEMES_NOUVEAUX.items() if k not in THEMES})
+except Exception:
+    log_exception("Themes 16")
+
 UI_SCALE = 1.0
 
 
 def make_style(t):
     css = _make_style_css(t)
+    try: css += themes_v16.extra_css(t)
+    except Exception: pass
     if UI_SCALE != 1.0: css = re.sub(r"font-size:(\d+)px", lambda mm: f"font-size:{round(int(mm.group(1)) * UI_SCALE)}px", css)
     return css
 
@@ -98,6 +106,7 @@ def _make_style_css(t):
 
 
 import ged14                                  # noqa : tri de la liste (ged14.sort_documents)
+import ged16                                  # noqa : chronologie et palette de commandes (Archiveo 16)
 import ged15                                 # noqa : retouche en lot intelligente, un seul style par type, configuration, fiches autonomes, tableau de paie, relecture comparee
 import ui15                                   # noqa : fenetres Archiveo 15
 import ui14                                   # noqa : fenetres Archiveo 14 (controle, trous, historique des styles, synthese, integrite, tableau de validation)
@@ -3312,6 +3321,37 @@ class SplitDialog(QDialog):
         s, k = self.plan(); return core.split_pdf(self.path, s, k, DIRS["tmp"] / f"lot_{datetime.datetime.now():%Y%m%d_%H%M%S}")
 
 
+class _PalEdit(QLineEdit):
+    def __init__(self, lst):
+        super().__init__(); self.lst = lst
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Down, Qt.Key_Up) and self.lst.count():
+            r = self.lst.currentRow() + (1 if e.key() == Qt.Key_Down else -1); self.lst.setCurrentRow(max(0, min(self.lst.count() - 1, r))); return
+        super().keyPressEvent(e)
+
+
+class CommandPalette(QDialog):
+    """Palette de commandes et recherche (Ctrl+K) : pages, actions, thèmes et documents trouvés au fil de la frappe."""
+
+    def __init__(self, parent, db, commands):
+        super().__init__(parent); self.setWindowTitle("Commandes et recherche"); fit_screen(self, 660, 470); self.db, self.commands, self.chosen = db, commands, None
+        lay = QVBoxLayout(self); self.lst = QListWidget(); self.edit = _PalEdit(self.lst)
+        self.edit.setPlaceholderText("Tapez une commande, un émetteur, un titre...   (↑ ↓ choisir, Entrée valider, Échap fermer)")
+        lay.addWidget(self.edit); lay.addWidget(self.lst, 1)
+        self.edit.textChanged.connect(self.fill); self.edit.returnPressed.connect(self.pick); self.lst.itemActivated.connect(lambda *_: self.pick()); self.fill("")
+
+    def fill(self, q):
+        self.lst.clear()
+        for r in ged16.palette_results(self.db, self.commands, q):
+            it = QListWidgetItem(("⌘  " if r["kind"] == "cmd" else "📄  ") + r["label"] + (f"    -    {r['detail']}" if r["detail"] else "")); it.setData(Qt.UserRole, r); self.lst.addItem(it)
+        if self.lst.count(): self.lst.setCurrentRow(0)
+
+    def pick(self):
+        it = self.lst.currentItem()
+        if it: self.chosen = it.data(Qt.UserRole); self.accept()
+
+
 class StyleTestDialog(QDialog):
     """Lecture à blanc d'un style sur ses documents classés : ce qu'il lirait aujourd'hui, comparé à ce qui est enregistré. Rien n'est écrit."""
 
@@ -3439,11 +3479,12 @@ class MainWindow(QMainWindow):
         h.addWidget(self.build_sidebar())
         right = QVBoxLayout(); right.setContentsMargins(0, 0, 0, 0); right.addWidget(self.build_topbar())
         self.stack = QStackedWidget()
-        for p in (self.page_dashboard(), self.page_documents(), self.page_models(), self.page_categories(), self.page_logs(), self.page_retention(), self.page_backup(), self.page_tools(), self.page_organisation(), self.page_import(), self.page_controls()): self.stack.addWidget(p)
+        for p in (self.page_dashboard(), self.page_documents(), self.page_models(), self.page_categories(), self.page_logs(), self.page_retention(), self.page_backup(), self.page_tools(), self.page_organisation(), self.page_import(), self.page_controls(), self.page_timeline_safe()): self.stack.addWidget(p)
+        self.stack.currentChanged.connect(lambda i: self.fill_timeline() if i == 11 else None)
         right.addWidget(self.stack, 1)
         self.progress = QProgressBar(); self.progress.setVisible(False); right.addWidget(self.progress)
         w = QWidget(); w.setLayout(right); h.addWidget(w, 1)
-        self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0)
+        self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0); self.setup_palette()
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
         QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt); QTimer.singleShot(6500, self.offer_one_style)
@@ -3496,13 +3537,13 @@ class MainWindow(QMainWindow):
         btn("🏠  Accueil", 0); btn("📁  Documents", 1, "")
         self.pending_btn = btn("⏳  À classer", 1, "en attente", sub=True); self.review_btn = btn("🔎  À vérifier", 1, "à vérifier", sub=True)
         self.views_lay = QVBoxLayout(); lay.addLayout(self.views_lay)
-        btn("🎨  Styles connus", 2); btn("⬇  Importer", 9); btn("🔍  Contrôles", 10); self.keep_btn = btn("⚖  Conservation", 5, sub=True); btn("⚙  Réglages", 7)
+        btn("🎨  Styles connus", 2); btn("🗓  Chronologie", 11); btn("⬇  Importer", 9); btn("🔍  Contrôles", 10); self.keep_btn = btn("⚖  Conservation", 5, sub=True); btn("⚙  Réglages", 7)
         lay.addStretch(); lay.addWidget(label(f"Version {APP_VERSION}", "section"), alignment=Qt.AlignCenter)
         return s
 
     def build_topbar(self):
         bar = card(); l = QHBoxLayout(bar)
-        self.global_search = QLineEdit(); self.global_search.setPlaceholderText("🔍  Rechercher (titre, contenu, émetteur, numéro)...")
+        self.global_search = QLineEdit(); self.global_search.setPlaceholderText("🔍  Rechercher (titre, contenu, émetteur, numéro)...   Ctrl+K : commandes")
         self.global_search.returnPressed.connect(lambda: (self.doc_search.setText(self.global_search.text()), self.goto(1, "")))
         l.addWidget(self.global_search, 1)
         self.scan_btn = QPushButton("🖨 Scanner"); self.scan_btn.clicked.connect(self.scan_device); l.addWidget(self.scan_btn)
@@ -6275,6 +6316,91 @@ class MainWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
         if not res: QMessageBox.information(self, "Tester le style", "Aucun document classé n'est rattaché à ce style : rien à tester."); return
         self.release_previews(); StyleTestDialog(self, name, res).exec()
+
+    def setup_palette(self):
+        try:
+            sc_ = QShortcut(QKeySequence("Ctrl+K"), self); sc_.activated.connect(self.open_palette); self._pal_sc = sc_
+        except Exception: log_exception("Raccourci Ctrl+K")
+
+    def palette_actions(self):
+        """Commandes de la palette (Ctrl+K) : [(libellé, mots-clés, fonction)]."""
+        acts = [("Accueil", "page tableau de bord", lambda: self.goto(0)), ("Documents", "page liste archive", lambda: self.goto(1, "")), ("Documents à classer", "en attente", lambda: self.goto(1, "en attente")),
+                ("Documents à vérifier", "scans douteux", lambda: self.goto(1, "à vérifier")), ("Styles connus", "page modèles émetteurs", lambda: self.goto(2)), ("Chronologie", "page grille mois manquants", lambda: self.goto(11)),
+                ("Importer", "page ajouter", lambda: self.goto(9)), ("Contrôles", "page vérifier corriger", lambda: self.goto(10)), ("Conservation", "durées légales", lambda: self.goto(5)), ("Réglages", "page paramètres outils", lambda: self.goto(7)),
+                ("Importer des PDF...", "ajouter fichiers", self.import_files), ("Importer un dossier...", "ajouter répertoire", self.import_folder), ("Découper et retoucher...", "importer pdf plusieurs documents", self.import_split_retouch),
+                ("Scanner un document...", "numériser imprimante", self.scan_device), ("Mois manquants", "trous séries fiches de paie", self.show_gaps), ("Contrôler les fiches de paie", "bulletins salaire", self.payslip_audit_ui),
+                ("Tableau annuel des fiches de paie", "net total moyenne", self.payslip_table_ui), ("Relire et comparer", "ocr correction", self.reread_compare_ui), ("Fiabilité des styles", "lectures justes", self.reliability_ui),
+                ("Intégrité de l'archive", "sha256 fichiers présents", self.open_integrity), ("Points de restauration", "revenir sauvegarde", self.restore_points_ui), ("Mises à jour", "version", self.open_updates), ("Réinitialiser Archiveo...", "remettre à zéro", self.reset_all_ui)]
+        acts += [(f"Thème : {n}", "couleurs apparence", (lambda n=n: self.theme_box.setCurrentText(n))) for n in THEMES]
+        return acts
+
+    def open_palette(self):
+        """Palette de commandes et recherche (Ctrl+K) : pages, actions, thèmes et documents."""
+        try:
+            acts = self.palette_actions(); d = CommandPalette(self, self.db, [(a, b, i) for i, (a, b, _f) in enumerate(acts)])
+            if d.exec() != QDialog.Accepted or not d.chosen: return
+            r = d.chosen
+            if r["kind"] == "cmd": acts[int(r["key"])][2]()
+            else: self.show_document(int(r["key"]))
+        except Exception: log_exception("Palette de commandes")
+
+    TL_TINTS = ("#ffd9bd", "#f7c6c7", "#d5e3c8", "#ffe0a8", "#dbe4f5", "#e7d9f0")
+
+    def page_timeline_safe(self):
+        try: return self.page_timeline()
+        except Exception:
+            log_exception("Page Chronologie"); w = QWidget(); w.setObjectName("page"); QVBoxLayout(w).addWidget(label("Chronologie indisponible (voir le journal).", "muted")); return w
+
+    def page_timeline(self):
+        """Chronologie : grille mois x types de document pour une année ; les mois manquants des séries régulières sont signalés par « ? »."""
+        w = QWidget(); w.setObjectName("page"); l = QVBoxLayout(w); l.setContentsMargins(18, 14, 18, 18)
+        l.addWidget(label("Chronologie", "h1"))
+        intro = label("Chaque ligne est un type de document, chaque colonne un mois. Le nombre indique les documents du mois ; « ? » signale un mois manquant dans une série régulière (fiches de paie, relevés...). Double-clic : ouvrir le document.", "muted"); intro.setWordWrap(True); l.addWidget(intro)
+        r = QHBoxLayout(); self.tl_year = QComboBox(); self.tl_type = QComboBox(); self.tl_type.setEditable(False)
+        b = QPushButton("Actualiser"); b.setObjectName("secondary"); b.clicked.connect(self.fill_timeline)
+        r.addWidget(label("Année", "muted")); r.addWidget(self.tl_year); r.addWidget(label("Type", "muted")); r.addWidget(self.tl_type); r.addWidget(b); r.addStretch(); l.addLayout(r)
+        self.tl_table = QTableWidget(0, 14); self.tl_table.setHorizontalHeaderLabels(["Type"] + ged16.MONTHS + ["Total"]); self.tl_table.verticalHeader().setVisible(False)
+        self.tl_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.tl_table.setSelectionMode(QAbstractItemView.NoSelection)
+        hh = self.tl_table.horizontalHeader(); hh.setSectionResizeMode(QHeaderView.Stretch); hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.tl_table.cellDoubleClicked.connect(self.timeline_open); self.tl_table.cellClicked.connect(self.timeline_hint); l.addWidget(self.tl_table, 1)
+        self.tl_info = label("", "muted"); l.addWidget(self.tl_info)
+        self.tl_year.currentIndexChanged.connect(lambda *_: self.fill_timeline(False)); self.tl_type.currentIndexChanged.connect(lambda *_: self.fill_timeline(False))
+        return w
+
+    def fill_timeline(self, reload_filters=True):
+        try:
+            if reload_filters:
+                years = ged16.timeline_years(self.db) or [datetime.date.today().year]; cur_y = self.tl_year.currentText(); cur_t = self.tl_type.currentText()
+                for cb in (self.tl_year, self.tl_type): cb.blockSignals(True)
+                self.tl_year.clear(); self.tl_year.addItems([str(y) for y in years]); self.tl_type.clear(); self.tl_type.addItem("Tous les types"); self.tl_type.addItems(self.db.known_doc_types())
+                if cur_y in [str(y) for y in years]: self.tl_year.setCurrentText(cur_y)
+                if cur_t: self.tl_type.setCurrentText(cur_t)
+                for cb in (self.tl_year, self.tl_type): cb.blockSignals(False)
+            only = self.tl_type.currentText() if self.tl_type.currentIndex() > 0 else None
+            data = ged16.timeline_data(self.db, int(self.tl_year.currentText() or datetime.date.today().year), only)
+            t = self.tl_table; t.setRowCount(0); missing_total = 0
+            for i, row in enumerate(data["rows"]):
+                t.insertRow(i); tint = QColor(self.TL_TINTS[i % len(self.TL_TINTS)]); name = QTableWidgetItem(row["type"]); name.setData(Qt.UserRole, {"type": row["type"]}); t.setItem(i, 0, name)
+                for mo in range(1, 13):
+                    docs = row["months"].get(mo, []); it = QTableWidgetItem(); it.setTextAlignment(Qt.AlignCenter)
+                    if docs:
+                        it.setText(str(len(docs))); it.setBackground(tint); it.setForeground(QColor("#3a2e26")); it.setToolTip("\n".join(d["title"] for d in docs[:12])); it.setData(Qt.UserRole, {"ids": [d["id"] for d in docs], "type": row["type"], "month": mo})
+                    elif mo in row["missing"]:
+                        it.setText("?"); it.setBackground(QColor("#fff6e6")); it.setForeground(QColor("#b9741a")); it.setToolTip(f"Mois manquant : {ged16.MONTHS[mo - 1]} ({row['type']})"); it.setData(Qt.UserRole, {"missing": True, "type": row["type"], "month": mo}); missing_total += 1
+                    t.setItem(i, mo, it)
+                tot = QTableWidgetItem(str(row["total"])); tot.setTextAlignment(Qt.AlignCenter); t.setItem(i, 13, tot)
+            self.tl_info.setText(f"{len(data['rows'])} type(s) en {data['year']}" + (f"  ·  {missing_total} mois manquant(s) dans les séries régulières" if missing_total else "  ·  aucun mois manquant détecté"))
+        except Exception: log_exception("Chronologie")
+
+    def timeline_open(self, r, c):
+        it = self.tl_table.item(r, c); d = it.data(Qt.UserRole) if it else None
+        if not d or not d.get("ids"): return
+        if len(d["ids"]) == 1: self.show_document(d["ids"][0])
+        else: self.show_documents_by_ids(d["ids"])
+
+    def timeline_hint(self, r, c):
+        it = self.tl_table.item(r, c); d = it.data(Qt.UserRole) if it else None
+        if d and d.get("missing"): self.statusBar().showMessage(f"Mois manquant : {ged16.MONTHS[d['month'] - 1]} ({d['type']}). Importez le document pour compléter la série.", 8000)
 
     def show_document(self, doc_id):
         """Ouvre la liste des documents sans aucun filtre et sélectionne le document demandé."""

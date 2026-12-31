@@ -1,11 +1,17 @@
-# Archiveo 15.7
+# Archiveo 16.0
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.7.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_16.0.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 16.0 (31/12/2026) : palette Ctrl+K, chronologie, nouveaux thèmes
+- **Ctrl+K** ouvre la palette de commandes : tapez « mois », « importer », « thème », un émetteur ou un titre ; flèches + Entrée. Le champ de recherche du haut le rappelle.
+- **🗓 Chronologie** : année au choix, une ligne par type de document, une colonne par mois ; « ? » = mois manquant d'une série régulière ; double-clic = ouvrir.
+- **Thèmes** : huit nouveaux dans Réglages › Thème (Abricot, Abricot sombre, Twilight électrique, Nuit de Tokyo, Rosé des bois, Argile & olive, Minéral froid, Sauge & mousse). Vos onze thèmes d'origine et le thème par défaut ne changent pas. Les codes sont dans `themes_v16.py`.
+- Test de l'interface réelle : `tester_interface.bat` (inclut maintenant la chronologie, la palette et les thèmes).
 
 ## Version 15.7 (31/12/2026) : OCR automatique quand le texte est mal reconnu
 - **Texte du PDF mal lu** (scan ancien, couche de texte illisible) : la page est relue par OCR ; si l'OCR n'est pas meilleur, le texte d'origine est conservé.

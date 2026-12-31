@@ -1,4 +1,4 @@
-Journal de build 15.7 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 16.0 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -292,3 +292,8 @@ Journal de build 15.7 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 15.7 ===
 [OK] OCR automatique : 8 scenarios avec pages et moteur OCR simules (texte correct, texte mal lu, OCR pas meilleur, lecture faible, seconde lecture, desactive)
 [NON EXECUTE] gains reels sur de vrais scans ; case a cocher avec le vrai Qt
+
+=== 16.0 ===
+[OK] chronologie (annees, mois manquants, repli annee/mois, filtre type) ; palette (accents, multi-mots, documents des 2 caracteres) ; themes (onze d'origine inchanges, huit nouveaux, CSS valide) ; structure de main.py
+[NON EXECUTE] page Chronologie, fenetre Ctrl+K et themes avec le vrai Qt : PySide6 absent de l'environnement de compilation -> lancer tester_interface.bat (test_interface_16)
+[NON LIVRE] Tri rapide, refonte de l'accueil (16.1)

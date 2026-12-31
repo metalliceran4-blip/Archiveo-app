@@ -37,6 +37,15 @@ class TestInterfaceReelle(unittest.TestCase):
         for k in ("v14_auto_n", "v14_gap_n", "v14_rel_n", "v14_chart"): self.assertTrue(hasattr(w, k), k)
         w.close()
 
+    def test_interface_16(self):
+        """Chronologie, palette Ctrl+K, nouveaux themes : a lancer avec tester_interface.bat (Qt reel)."""
+        w = self.main.MainWindow(); w.goto(11); w.fill_timeline()
+        self.assertGreaterEqual(w.tl_table.rowCount(), 1); self.assertEqual(w.tl_table.columnCount(), 14)
+        acts = w.palette_actions(); self.assertGreater(len(acts), 20)
+        d = self.main.CommandPalette(w, self.db, [(a, b, i) for i, (a, b, _f) in enumerate(acts)]); d.fill("mois"); self.assertGreaterEqual(d.lst.count(), 1)
+        for n in ("Abricot", "Abricot sombre", "Twilight électrique"): w.theme_box.setCurrentText(n); self.assertTrue(w.styleSheet())
+        w.theme_box.setCurrentText("Turquoise"); w.close()
+
     def test_fenetres_v14(self):
         ui = self.ui14
         ui.GapsDialog(None, self.db.find_gaps()); ui.StyleReliabilityDialog(None, self.db); ui.SummaryDialog(None, self.db)

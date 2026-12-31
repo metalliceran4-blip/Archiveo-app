@@ -1,5 +1,10 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 16.0 (31/12/2026)
+- **Palette de commandes (Ctrl+K)** : une fenêtre de recherche unique : pages, actions (importer, découper, mois manquants, relire, restauration, réinitialiser...), thèmes et documents (titre, émetteur, type, numéro) trouvés au fil de la frappe. Accents et majuscules ignorés. Flèches pour choisir, Entrée pour valider.
+- **Chronologie** (nouvelle page dans le menu) : grille types de documents x mois pour une année, avec filtre par type. Le nombre de documents est affiché par mois ; « ? » signale un mois manquant dans une série régulière (au moins 3 mois dans l'année : fiches de paie, relevés...). Double-clic : ouvrir le document (ou la liste s'il y en a plusieurs).
+- **Huit nouveaux thèmes** en plus des onze d'origine, qui sont inchangés (« Turquoise » reste le thème par défaut) : Abricot, Abricot sombre, Twilight électrique, Nuit de Tokyo, Rosé des bois, Argile & olive, Minéral froid, Sauge & mousse. Contrastes vérifiés ; dégradés doux sur le fond et les boutons des nouveaux thèmes uniquement.
+- Reste à venir (16.1) : « Tri rapide » (validation d'un document à la fois en plein écran) et refonte de l'accueil.
 ## 15.7 (31/12/2026)
 - OCR automatique à l'import quand le texte est mal reconnu : (1) une page dont le PDF contient du texte illisible (mots sans voyelles, grande image avec texte de mauvaise qualité) est relue par OCR, et le texte d'origine est conservé si l'OCR n'est pas meilleur ; (2) une page lue avec une qualité inférieure à 55 % est relue en haute définition (400 dpi), la meilleure lecture est gardée. Les pages bien lues ne coûtent rien de plus. Les lectures sont indiquées dans le détail de l'import. Réglage : Outils › Général › « OCR automatique à l'import » (activé par défaut).
 ## 15.6 (31/12/2026)
