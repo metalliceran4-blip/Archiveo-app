@@ -44,7 +44,12 @@ class TestInterfaceReelle(unittest.TestCase):
         acts = w.palette_actions(); self.assertGreater(len(acts), 20)
         d = self.main.CommandPalette(w, self.db, [(a, b, i) for i, (a, b, _f) in enumerate(acts)]); d.fill("mois"); self.assertGreaterEqual(d.lst.count(), 1)
         for n in ("Abricot", "Abricot sombre", "Twilight électrique"): w.theme_box.setCurrentText(n); self.assertTrue(w.styleSheet())
-        w.theme_box.setCurrentText("Turquoise"); w.close()
+        w.theme_box.setCurrentText("Turquoise")
+        w.goto(12); w.fill_home(); self.assertIn("todo", w.hm_tiles); w.home_search("mois"); self.assertGreaterEqual(w.hm_results.count(), 1)
+        self.db.conn.execute("INSERT INTO documents(title,doc_type,status,sha256,stored_path) VALUES (?,?,?,?,?)", ("Tri test", "Facture", "en attente", "tri1", "")); self.db.conn.commit()
+        q = __import__("ged16").tri_queue(self.db); self.assertTrue(q)
+        d = self.main.TriRapideDialog(w, self.db, q); d.show_row(0); self.assertEqual(d.lst.count(), len(q)); d.f_date.setText("01/02/2026"); d.validate(); self.assertTrue(d.done_ids); d.done(0)
+        w.close()
 
     def test_fenetres_v14(self):
         ui = self.ui14

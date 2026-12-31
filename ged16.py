@@ -76,3 +76,57 @@ def palette_results(db, commands, query, limit=12):
         except Exception:
             pass
     return out[:limit]
+
+
+# ================================================================== TRI RAPIDE (documents a valider, un par un)
+def tri_queue(db, limit=500):
+    """Documents a valider : « en attente » d'abord, puis « a verifier » : [{'id','title','issuer','doc_type','doc_date','amount','category','status','stored_path','template_id','template_score'}]."""
+    rows = db.conn.execute("SELECT id, title, issuer, doc_type, doc_date, amount, category, status, stored_path, template_id, template_score FROM documents "
+                           "WHERE status IN ('en attente','à vérifier') ORDER BY CASE status WHEN 'en attente' THEN 0 ELSE 1 END, id LIMIT ?", (limit,)).fetchall()
+    keys = ("id", "title", "issuer", "doc_type", "doc_date", "amount", "category", "status", "stored_path", "template_id", "template_score")
+    return [dict(zip(keys, r)) for r in rows]
+
+
+def parse_date(s):
+    """Date saisie -> AAAA-MM-JJ (formats AAAA-MM-JJ, JJ/MM/AAAA, JJ.MM.AAAA, JJ-MM-AAAA, JJ/MM/AA) ; '' si vide ; None si invalide."""
+    s = (s or "").strip()
+    if not s:
+        return ""
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", s)
+    if m:
+        y, mo, d = (int(x) for x in m.groups())
+    else:
+        m = re.fullmatch(r"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})", s)
+        if not m:
+            return None
+        d, mo, y = (int(x) for x in m.groups())
+        if y < 100:
+            y += 2000 if y < 70 else 1900
+    try:
+        from datetime import date
+        date(y, mo, d)
+    except ValueError:
+        return None
+    return f"{y:04d}-{mo:02d}-{d:02d}"
+
+
+def tri_apply(db, doc_id, vals):
+    """Valide un document : met a jour les champs fournis (doc_type, issuer, date, amount, category), annee et mois suivent la date, statut « classé ». Leve ValueError si la date est invalide."""
+    kw = {}
+    for k in ("doc_type", "issuer", "amount", "category"):
+        if k in vals:
+            kw[k] = (vals[k] or "").strip()
+    if "date" in vals:
+        iso = parse_date(vals["date"])
+        if iso is None:
+            raise ValueError("Date invalide : utilisez JJ/MM/AAAA.")
+        kw["doc_date"] = iso
+        if iso:
+            kw["year"], kw["month"] = iso[:4], iso[5:7]
+    kw["status"] = "classé"
+    db.update_document(doc_id, **kw)
+    try:
+        db.log_action("tri rapide", doc_id, "Validé en tri rapide")
+    except Exception:
+        pass
+    return kw

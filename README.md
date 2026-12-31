@@ -1,11 +1,17 @@
-# Archiveo 16.0
+# Archiveo 16.1
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_16.0.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_16.1.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 16.1 (31/12/2026) : la nouvelle interface, avec vos thèmes
+- **🏠 Accueil** : recherche / commandes, tuiles À valider · À vérifier · Importer · Santé, récents, suggestions. L'ancien accueil est dans **📊 Tableau de bord**.
+- **⚡ Tri rapide** : validation des documents en attente ou à vérifier, un par un (aperçu à côté des champs, Type en liste déroulante). Entrée = valider, Ctrl+→ / Ctrl+← = suivant / précédent.
+- **🗓 Chronologie** et **Ctrl+K** (version 16.0). Tous les écrans utilisent le thème choisi dans Réglages ; le thème par défaut reste « Turquoise ».
+- Limite connue : le tri rapide valide les champs saisis ; il n'enseigne pas le style (pour cela, utilisez l'import classique ou « Enseigner ce style »).
 
 ## Version 16.0 (31/12/2026) : palette Ctrl+K, chronologie, nouveaux thèmes
 - **Ctrl+K** ouvre la palette de commandes : tapez « mois », « importer », « thème », un émetteur ou un titre ; flèches + Entrée. Le champ de recherche du haut le rappelle.

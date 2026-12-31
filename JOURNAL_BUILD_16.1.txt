@@ -1,4 +1,4 @@
-Journal de build 16.0 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 16.1 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -297,3 +297,7 @@ Journal de build 16.0 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] chronologie (annees, mois manquants, repli annee/mois, filtre type) ; palette (accents, multi-mots, documents des 2 caracteres) ; themes (onze d'origine inchanges, huit nouveaux, CSS valide) ; structure de main.py
 [NON EXECUTE] page Chronologie, fenetre Ctrl+K et themes avec le vrai Qt : PySide6 absent de l'environnement de compilation -> lancer tester_interface.bat (test_interface_16)
 [NON LIVRE] Tri rapide, refonte de l'accueil (16.1)
+
+=== 16.1 ===
+[OK] file du tri rapide, validation (champs, annee/mois, statut), dates invalides refusees, documents classes intacts ; accueil sans couleur en dur ; structure de main.py
+[NON EXECUTE] Accueil, Tri rapide, Chronologie, Ctrl+K avec le vrai Qt (PySide6 absent) -> tester_interface.bat

@@ -3321,6 +3321,66 @@ class SplitDialog(QDialog):
         s, k = self.plan(); return core.split_pdf(self.path, s, k, DIRS["tmp"] / f"lot_{datetime.datetime.now():%Y%m%d_%H%M%S}")
 
 
+class TriRapideDialog(QDialog):
+    """Tri rapide : file d'attente à gauche, aperçu au centre, champs proposés à droite. Entrée valide, Ctrl+→ passe au suivant, Ctrl+← revient. Les couleurs viennent du thème."""
+
+    def __init__(self, parent, db, queue):
+        super().__init__(parent); self.setWindowTitle("Tri rapide"); fit_screen(self, 1280, 800); self.db, self.q, self.done_ids = db, queue, []
+        lay = QHBoxLayout(self); left = QVBoxLayout(); left.addWidget(label("File d'attente", "h2")); self.lst = QListWidget(); self.lst.setFixedWidth(240); left.addWidget(self.lst, 1); self.count = label("", "muted"); left.addWidget(self.count); lay.addLayout(left)
+        self.preview = PdfPreview(); lay.addWidget(self.preview, 3)
+        right = card(); rl = QVBoxLayout(right); rl.addWidget(label("Archiveo propose", "h2")); self.badge = label("", "muted"); self.badge.setWordWrap(True); rl.addWidget(self.badge)
+        form = make_form()
+        self.f_type = TypeCombo(db.known_doc_types()); self.f_issuer = QLineEdit(); self.f_date = QLineEdit(); self.f_date.setPlaceholderText("JJ/MM/AAAA"); self.f_amount = QLineEdit()
+        self.f_cat = QComboBox(); self.f_cat.setEditable(True); self.f_cat.addItems(db.categories())
+        for lab, w in (("Type", self.f_type), ("Émetteur", self.f_issuer), ("Date", self.f_date), ("Valeur finale", self.f_amount), ("Rangement", self.f_cat)): form.addRow(lab, w)
+        rl.addLayout(form); self.err = label("", "warn"); self.err.setWordWrap(True); rl.addWidget(self.err); rl.addStretch()
+        br = QHBoxLayout(); b_prev = QPushButton("← Précédent"); b_prev.setObjectName("secondary"); b_prev.clicked.connect(lambda: self.move(-1)); b_skip = QPushButton("Passer →"); b_skip.setObjectName("secondary"); b_skip.clicked.connect(lambda: self.move(1))
+        self.b_ok = QPushButton("Valider  ↵"); self.b_ok.clicked.connect(self.validate); br.addWidget(b_prev); br.addWidget(b_skip); br.addWidget(self.b_ok); rl.addLayout(br)
+        rl.addWidget(label("Entrée : valider   ·   Ctrl+→ : passer   ·   Ctrl+← : précédent   ·   Échap : fermer", "muted")); lay.addWidget(right, 2)
+        for key, fn in (("Return", self.enter), ("Enter", self.enter), ("Ctrl+Return", self.validate), ("Ctrl+Right", lambda: self.move(1)), ("Ctrl+Left", lambda: self.move(-1))):
+            sc_ = QShortcut(QKeySequence(key), self); sc_.activated.connect(fn)
+        for r in self.q: self.lst.addItem(QListWidgetItem(self.row_text(r)))
+        self.lst.currentRowChanged.connect(self.show_row); self.lst.setCurrentRow(0)
+
+    def row_text(self, r, done=False):
+        return ("✔  " if done else ("🔎  " if r["status"] == "à vérifier" else "⏳  ")) + (r["title"] or "(sans titre)")
+
+    def enter(self):
+        if self.focusWidget() is self.f_type.lineEdit(): self.f_issuer.setFocus(); return
+        self.validate()
+
+    def show_row(self, i):
+        if not (0 <= i < len(self.q)): return
+        r = self.q[i]; self.err.setText(""); self.preview.load(r["stored_path"] or "")
+        self.f_type.setText(r["doc_type"] or ""); self.f_issuer.setText(r["issuer"] or ""); self.f_amount.setText(r["amount"] or ""); self.f_cat.setCurrentText(r["category"] or "")
+        d = r["doc_date"] or ""; self.f_date.setText(f"{d[8:10]}/{d[5:7]}/{d[:4]}" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) else d)
+        ts = r.get("template_score") or 0
+        self.badge.setText((f"●  Style reconnu ({ts:.0%}) : relisez la date et la valeur." if ts >= 0.9 else f"◐  Style probable ({ts:.0%}) : vérifiez chaque champ.") if r["template_id"] and ts else "✖  Aucun style reconnu : vérifiez chaque champ." )
+        self.count.setText(f"{i + 1} / {len(self.q)}   ·   {len(self.done_ids)} validé(s)")
+
+    def move(self, step):
+        i = self.lst.currentRow() + step
+        if 0 <= i < len(self.q): self.lst.setCurrentRow(i)
+
+    def validate(self):
+        i = self.lst.currentRow()
+        if not (0 <= i < len(self.q)): return
+        r = self.q[i]
+        try: ged16.tri_apply(self.db, r["id"], {"doc_type": self.f_type.text(), "issuer": self.f_issuer.text(), "date": self.f_date.text(), "amount": self.f_amount.text(), "category": self.f_cat.currentText()})
+        except ValueError as e: self.err.setText(str(e)); return
+        except Exception as e: log_exception("Tri rapide"); self.err.setText(f"Validation impossible : {e}"); return
+        if r["id"] not in self.done_ids: self.done_ids.append(r["id"])
+        self.lst.item(i).setText(self.row_text(r, True))
+        nxt = next((k for k in list(range(i + 1, len(self.q))) + list(range(0, i)) if self.q[k]["id"] not in self.done_ids), None)
+        if nxt is None: self.accept(); return
+        self.lst.setCurrentRow(nxt)
+
+    def done(self, code):
+        try: self.preview.clear()
+        except Exception: pass
+        super().done(code)
+
+
 class _PalEdit(QLineEdit):
     def __init__(self, lst):
         super().__init__(); self.lst = lst
@@ -3479,12 +3539,12 @@ class MainWindow(QMainWindow):
         h.addWidget(self.build_sidebar())
         right = QVBoxLayout(); right.setContentsMargins(0, 0, 0, 0); right.addWidget(self.build_topbar())
         self.stack = QStackedWidget()
-        for p in (self.page_dashboard(), self.page_documents(), self.page_models(), self.page_categories(), self.page_logs(), self.page_retention(), self.page_backup(), self.page_tools(), self.page_organisation(), self.page_import(), self.page_controls(), self.page_timeline_safe()): self.stack.addWidget(p)
-        self.stack.currentChanged.connect(lambda i: self.fill_timeline() if i == 11 else None)
+        for p in (self.page_dashboard(), self.page_documents(), self.page_models(), self.page_categories(), self.page_logs(), self.page_retention(), self.page_backup(), self.page_tools(), self.page_organisation(), self.page_import(), self.page_controls(), self.page_timeline_safe(), self.page_home_safe()): self.stack.addWidget(p)
+        self.stack.currentChanged.connect(lambda i: self.fill_timeline() if i == 11 else (self.fill_home() if i == 12 else None))
         right.addWidget(self.stack, 1)
         self.progress = QProgressBar(); self.progress.setVisible(False); right.addWidget(self.progress)
         w = QWidget(); w.setLayout(right); h.addWidget(w, 1)
-        self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(0); self.setup_palette()
+        self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(12); self.setup_palette()
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
         QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt); QTimer.singleShot(6500, self.offer_one_style)
@@ -3534,10 +3594,10 @@ class MainWindow(QMainWindow):
             b = QPushButton(txt); b.setCheckable(True); b.clicked.connect(lambda: self.goto(idx, status)); lay.addWidget(b); self.nav.append((b, idx, status))
             if sub: b.setStyleSheet("padding-left:34px; font-size:12px;")
             return b
-        btn("🏠  Accueil", 0); btn("📁  Documents", 1, "")
+        btn("🏠  Accueil", 12); btn("📊  Tableau de bord", 0, sub=True); btn("📁  Documents", 1, "")
         self.pending_btn = btn("⏳  À classer", 1, "en attente", sub=True); self.review_btn = btn("🔎  À vérifier", 1, "à vérifier", sub=True)
         self.views_lay = QVBoxLayout(); lay.addLayout(self.views_lay)
-        btn("🎨  Styles connus", 2); btn("🗓  Chronologie", 11); btn("⬇  Importer", 9); btn("🔍  Contrôles", 10); self.keep_btn = btn("⚖  Conservation", 5, sub=True); btn("⚙  Réglages", 7)
+        btn("🎨  Styles connus", 2); btn("🗓  Chronologie", 11); self.tri_btn = QPushButton("⚡  Tri rapide"); self.tri_btn.clicked.connect(self.tri_rapide_ui); lay.addWidget(self.tri_btn); btn("⬇  Importer", 9); btn("🔍  Contrôles", 10); self.keep_btn = btn("⚖  Conservation", 5, sub=True); btn("⚙  Réglages", 7)
         lay.addStretch(); lay.addWidget(label(f"Version {APP_VERSION}", "section"), alignment=Qt.AlignCenter)
         return s
 
@@ -4260,7 +4320,7 @@ class MainWindow(QMainWindow):
         for k, lab in self.kpis.items(): lab.setText(str(s[k]))
         on_docs, cur = self.stack.currentIndex() == 1, getattr(self, "status_filter", "")
         self.pending_btn.setText(f"⏳  À classer  ({s['pending']})"); self.pending_btn.setVisible(s["pending"] > 0 or (on_docs and cur == "en attente"))
-        self.review_btn.setText(f"🔎  À vérifier  ({s['review']})"); self.review_btn.setVisible(s["review"] > 0 or (on_docs and cur == "à vérifier"))
+        self.tri_btn.setText(f"⚡  Tri rapide  ({s['pending'] + s['review']})"); self.review_btn.setText(f"🔎  À vérifier  ({s['review']})"); self.review_btn.setVisible(s["review"] > 0 or (on_docs and cur == "à vérifier"))
         self.keep_btn.setText("⚖  Conservation" + (f"  ({s['watch']})" if s["watch"] else ""))
         self.chart.set_data([(r[0], r[1]) for r in s["by_cat"]], self.theme["accent"])
         try: self.refresh_v14_cards()
@@ -6317,6 +6377,77 @@ class MainWindow(QMainWindow):
         if not res: QMessageBox.information(self, "Tester le style", "Aucun document classé n'est rattaché à ce style : rien à tester."); return
         self.release_previews(); StyleTestDialog(self, name, res).exec()
 
+    def page_home_safe(self):
+        try: return self.page_home()
+        except Exception:
+            log_exception("Page Accueil"); w = QWidget(); w.setObjectName("page"); QVBoxLayout(w).addWidget(label("Accueil indisponible (voir le journal) : utilisez le Tableau de bord.", "muted")); return w
+
+    def page_home(self):
+        """Accueil « palette » : une recherche / commande, quatre tuiles (à valider, à vérifier, importer, santé), documents récents et suggestions. Les couleurs viennent du thème choisi."""
+        page = QWidget(); page.setObjectName("page")
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(page); sc.setFrameShape(QFrame.NoFrame)
+        g = QVBoxLayout(page); g.setContentsMargins(40, 26, 40, 26)
+        t = label(APP_NAME, "h1"); t.setAlignment(Qt.AlignCenter); g.addWidget(t)
+        self.hm_search = QLineEdit(); self.hm_search.setMinimumHeight(44); self.hm_search.setPlaceholderText("🔍  Rechercher un document ou taper une commande...    (Ctrl+K : fenêtre complète)"); g.addWidget(self.hm_search)
+        self.hm_results = QListWidget(); self.hm_results.setVisible(False); self.hm_results.setMaximumHeight(250); g.addWidget(self.hm_results)
+        self.hm_search.textChanged.connect(self.home_search); self.hm_search.returnPressed.connect(lambda: self.home_run(self.hm_results.currentItem() or (self.hm_results.item(0) if self.hm_results.count() else None))); self.hm_results.itemActivated.connect(self.home_run)
+        self.hm_tiles = {}; row = QHBoxLayout()
+        for key, title, btn_txt, fn in (("todo", "À valider", "Tri rapide  ⚡", self.tri_rapide_ui), ("review", "À vérifier", "Voir les scans", lambda: self.goto(1, "à vérifier")),
+                                        ("plus", "Importer", "Choisir des PDF...", lambda: self.goto(9)), ("health", "Santé de l'archive", "Contrôles", lambda: self.goto(10))):
+            c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(title, "muted")); n = label("0", "kpi"); self.hm_tiles[key] = n; v_.addWidget(n); b = QPushButton(btn_txt); b.clicked.connect(fn); v_.addWidget(b); row.addWidget(c_, 1)
+        g.addLayout(row); row2 = QHBoxLayout()
+        cr_ = card(); vr = QVBoxLayout(cr_); vr.addWidget(label("Récents", "h2")); self.hm_recent = QListWidget(); self.hm_recent.setMinimumHeight(190); self.hm_recent.itemDoubleClicked.connect(lambda it: self.show_document(it.data(Qt.UserRole))); vr.addWidget(self.hm_recent); row2.addWidget(cr_, 3)
+        cs_ = card(); vs = QVBoxLayout(cs_); vs.addWidget(label("Suggestions", "h2")); self.hm_sugg = QListWidget(); self.hm_sugg.setMinimumHeight(190); vs.addWidget(self.hm_sugg); row2.addWidget(cs_, 2)
+        self._hm_sugg_fns = []
+        for txt, fn in (("Mois manquants (chronologie)", lambda: self.goto(11)), ("Importer un dossier...", self.import_folder), ("Découper et retoucher...", self.import_split_retouch), ("Relire et comparer", self.reread_compare_ui), ("Styles connus", lambda: self.goto(2))):
+            self.hm_sugg.addItem("›  " + txt); self._hm_sugg_fns.append(fn)
+        self.hm_sugg.itemActivated.connect(lambda it: self._hm_sugg_fns[self.hm_sugg.row(it)]()); self.hm_sugg.itemDoubleClicked.connect(lambda it: self._hm_sugg_fns[self.hm_sugg.row(it)]())
+        g.addLayout(row2)
+        return sc
+
+    def fill_home(self):
+        try:
+            s = self.db.stats(); self.hm_tiles["todo"].setText(str(s["pending"] + s["review"])); self.hm_tiles["review"].setText(str(s["review"])); self.hm_tiles["plus"].setText("+")
+            try: gaps = len(self.db.find_gaps() or [])
+            except Exception: gaps = 0
+            n = gaps + int(s.get("watch") or 0); self.hm_tiles["health"].setText("OK" if n == 0 else f"⚠ {n}")
+            self.hm_recent.clear()
+            for r in s["recent"]:
+                it = QListWidgetItem(f"📄  {r['title']}   -   {r['issuer'] or r['doc_type'] or ''}"); it.setData(Qt.UserRole, r["id"]); self.hm_recent.addItem(it)
+        except Exception: log_exception("Accueil")
+
+    def home_search(self, text):
+        self.hm_results.clear(); q = (text or "").strip(); self.hm_results.setVisible(bool(q))
+        if not q: return
+        try:
+            acts = self.palette_actions()
+            for r in ged16.palette_results(self.db, [(a, b, i) for i, (a, b, _f) in enumerate(acts)], q, 8):
+                it = QListWidgetItem(("⌘  " if r["kind"] == "cmd" else "📄  ") + r["label"] + (f"    -    {r['detail']}" if r["detail"] else "")); it.setData(Qt.UserRole, r); self.hm_results.addItem(it)
+            if self.hm_results.count(): self.hm_results.setCurrentRow(0)
+        except Exception: log_exception("Recherche de l'accueil")
+
+    def home_run(self, item):
+        if item is None: return
+        try:
+            r = item.data(Qt.UserRole); self.hm_search.clear()
+            if r["kind"] == "cmd": self.palette_actions()[int(r["key"])][2]()
+            else: self.show_document(int(r["key"]))
+        except Exception: log_exception("Commande de l'accueil")
+
+    def tri_rapide_ui(self):
+        """Tri rapide : les documents « en attente » puis « à vérifier », un par un, aperçu et champs côte à côte. Rien n'est validé sans votre clic ; les fichiers sont renommés et rangés à la fin."""
+        if self.worker_busy(): return
+        try: q = ged16.tri_queue(self.db)
+        except Exception: log_exception("File du tri rapide"); return
+        if not q: QMessageBox.information(self, "Tri rapide", "Rien à valider : tous vos documents sont classés."); return
+        self.release_previews(); d = TriRapideDialog(self, self.db, q); d.exec(); ids = list(d.done_ids)
+        if ids:
+            self.auto_rename(ids)
+            try: self.db.relocate_documents(ids)
+            except Exception: log_exception("Rangement apres tri rapide")
+            self.statusBar().showMessage(f"{len(ids)} document(s) validé(s) en tri rapide.", 8000)
+        self.refresh()
+
     def setup_palette(self):
         try:
             sc_ = QShortcut(QKeySequence("Ctrl+K"), self); sc_.activated.connect(self.open_palette); self._pal_sc = sc_
@@ -6324,7 +6455,7 @@ class MainWindow(QMainWindow):
 
     def palette_actions(self):
         """Commandes de la palette (Ctrl+K) : [(libellé, mots-clés, fonction)]."""
-        acts = [("Accueil", "page tableau de bord", lambda: self.goto(0)), ("Documents", "page liste archive", lambda: self.goto(1, "")), ("Documents à classer", "en attente", lambda: self.goto(1, "en attente")),
+        acts = [("Accueil", "page palette recherche", lambda: self.goto(12)), ("Tableau de bord", "page statistiques graphiques", lambda: self.goto(0)), ("Tri rapide", "valider documents un par un à classer à vérifier", self.tri_rapide_ui), ("Documents", "page liste archive", lambda: self.goto(1, "")), ("Documents à classer", "en attente", lambda: self.goto(1, "en attente")),
                 ("Documents à vérifier", "scans douteux", lambda: self.goto(1, "à vérifier")), ("Styles connus", "page modèles émetteurs", lambda: self.goto(2)), ("Chronologie", "page grille mois manquants", lambda: self.goto(11)),
                 ("Importer", "page ajouter", lambda: self.goto(9)), ("Contrôles", "page vérifier corriger", lambda: self.goto(10)), ("Conservation", "durées légales", lambda: self.goto(5)), ("Réglages", "page paramètres outils", lambda: self.goto(7)),
                 ("Importer des PDF...", "ajouter fichiers", self.import_files), ("Importer un dossier...", "ajouter répertoire", self.import_folder), ("Découper et retoucher...", "importer pdf plusieurs documents", self.import_split_retouch),
