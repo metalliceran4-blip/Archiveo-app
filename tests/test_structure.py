@@ -23,7 +23,7 @@ class TestStructure(unittest.TestCase):
     def test_les_pages_du_demarrage_existent(self):
         init = next(n for n in self.cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
         pages = {c.func.attr for c in ast.walk(init) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr.startswith("page_")}
-        self.assertTrue({"page_import", "page_controls", "page_dashboard", "page_documents", "page_tools"} <= pages)
+        self.assertTrue({"page_import", "page_controls", "page_dashboard", "page_documents", "page_tools", "page_models"} <= pages)
         self.assertEqual(sorted(p for p in pages if p not in self.defs), [])
 
     def test_aucune_methode_ou_attribut_manquant(self):
@@ -32,9 +32,9 @@ class TestStructure(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_fonctions_core_utilisees_par_main_existent(self):
-        """core.xxx appele par main.py : defini dans core.py (ou greffe depuis ged14 / ged15 / ged16)."""
+        """core.xxx appele par main.py : defini dans core.py (ou greffe depuis ged14 / ged15)."""
         names = set()
-        for f in ("core.py", "ged14.py", "ged15.py", "ged16.py"):
+        for f in ("core.py", "ged14.py", "ged15.py"):
             src = (SRC.parent / f).read_text(encoding="utf-8")
             names |= set(re.findall(r"^(?:def|class)\s+(\w+)", src, re.M)) | set(re.findall(r"^(\w+)\s*=", src, re.M)) | set(re.findall(r"\bcore\.(\w+)\s*=", src))
         used = set(re.findall(r"\bcore\.([A-Za-z_]\w*)", SRC.read_text(encoding="utf-8")))
@@ -42,11 +42,13 @@ class TestStructure(unittest.TestCase):
         self.assertEqual(sorted(u for u in used if u not in names and u not in reserve and not u.startswith("_")), [])
 
     def test_methodes_de_la_base_utilisees_par_main_existent(self):
-        """db.memo_xxx appele par main.py : defini dans ged16.py."""
-        src16 = (SRC.parent / "ged16.py").read_text(encoding="utf-8")
-        defined = set(re.findall(r"^def (memo_\w+)", src16, re.M))
-        used = set(re.findall(r"\bdb\.(memo_\w+)", SRC.read_text(encoding="utf-8")))
-        self.assertEqual(sorted(used - defined), [])
+        """self.db.xxx(...) appele par main.py : methode de core.Database ou greffee (ged14, ged15)."""
+        defs = set()
+        for f in ("core.py", "ged14.py", "ged15.py"):
+            txt = (SRC.parent / f).read_text(encoding="utf-8")
+            defs |= set(re.findall(r"^\s*def (\w+)\(", txt, re.M)) | set(re.findall(r"\bDatabase\.(\w+)", txt))      # methodes definies ou greffees (Database.x = ...)
+        used = set(re.findall(r"\bself\.db\.([A-Za-z_]\w*)\(", SRC.read_text(encoding="utf-8")))
+        self.assertEqual(sorted(u for u in used if u not in defs), [])
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ try:
         QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QTextEdit, QFileDialog, QMessageBox, QInputDialog,
         QDialog, QFrame, QStackedWidget, QProgressBar, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
         QGraphicsSimpleTextItem, QAbstractItemView, QHeaderView, QFormLayout, QScrollArea, QTabWidget, QCheckBox,
-        QSlider, QSplitter, QSpinBox, QGraphicsPathItem, QMenu, QSystemTrayIcon, QCompleter)
+        QSlider, QSplitter, QSpinBox, QGraphicsPathItem, QMenu, QSystemTrayIcon)
 except Exception:
     log_exception("Impossible de charger PySide6")
     fatal_box(APP_NAME, f"Le composant d'interface (PySide6) est introuvable.\nVoir le journal :\n{LOG_FILE}")
@@ -99,7 +99,6 @@ def _make_style_css(t):
 
 import ged14                                  # noqa : tri de la liste (ged14.sort_documents)
 import ged15                                 # noqa : retouche en lot intelligente, un seul style par type, configuration, fiches autonomes, tableau de paie, relecture comparee
-import ged16                                 # noqa : mémoire de saisie (propositions, corrections apprises, recherches)
 import ui15                                   # noqa : fenetres Archiveo 15
 import ui14                                   # noqa : fenetres Archiveo 14 (controle, trous, historique des styles, synthese, integrite, tableau de validation)
 
@@ -1973,7 +1972,7 @@ class ValidateDialog(QDialog):
     LEARN = 7
 
     def __init__(self, parent, db, a, index, total):
-        super().__init__(parent); self.db, self.a = db, a; self.memo_notes = db.memo_apply(a); self.picked_zones = {}; self.picked_done = set(); self.learned_now = False; self.learn_action = ""
+        super().__init__(parent); self.db, self.a = db, a; self.picked_zones = {}; self.picked_done = set(); self.learned_now = False; self.learn_action = ""
         self.setWindowTitle(f"Où ranger ce document ? ({index}/{total})"); fit_screen(self, 1340, 900, 1000, 640)
         outer = QHBoxLayout(self)
         self.pdf_view = ComparePdfPreview(); load_doc_preview(self.pdf_view, a)
@@ -2003,8 +2002,6 @@ class ValidateDialog(QDialog):
         self.build_style_panel(lay)
         if a.get("learn_note"): self.set_learn_note("✔ Appris : " + a["learn_note"] + ". Le document a été relu avec ce nouvel apprentissage ; vos saisies sont conservées.")
         lay.addWidget(label(f"{a['pages']} page(s) - OCR : {'oui' if a['ocr'] else 'non'}", "muted"))
-        if self.memo_notes:
-            mn_ = label("🧠 Mémoire : " + " ; ".join(self.memo_notes), "step"); mn_.setWordWrap(True); lay.addWidget(mn_)
         if a.get("scan_info"):
             lay.addWidget(label("🧹 Mode vieux scans : " + a["scan_info"], "muted"))
         if a.get("low_conf"):
@@ -2027,7 +2024,6 @@ class ValidateDialog(QDialog):
         self.doc_type = QLineEdit(a["doc_type"]); self.issuer = QLineEdit(a["issuer"]); self.number = QLineEdit(a["number"]); self.amount = QLineEdit(a["amount"])
         self.date = QLineEdit(a["date"]); self.date.setPlaceholderText("AAAA-MM-JJ"); self.year = QLineEdit(a["year"]); self.month = QLineEdit(a["month"])
         self.extra = {k: QLineEdit(v) for k, v in a["fields"].items()}
-        attach_memory(self.title, db, "title"); attach_memory(self.doc_type, db, "doc_type"); attach_memory(self.issuer, db, "issuer")
         form.addRow("Titre", self.title); form.addRow("Rangement", row); form.addRow("Type", self.doc_type)
         form.addRow("Émetteur", self.alt_row(self.issuer, [(x, x) for x in a.get("issuer_alts", [])], a["issuer"])); ncands = a.get("number_cands") or [{"value": x, "label": ""} for x in a.get("number_alts", [])]
         form.addRow("Numéro", self.alt_row(self.number, [((f"{x['value']}   ·   {x['label']}" if x.get("label") else x["value"]), x["value"]) for x in ncands], a["number"]))
@@ -2049,7 +2045,7 @@ class ValidateDialog(QDialog):
         self.date_note = label(reason, "warn" if (near_today or a.get("date_weak")) else "muted"); self.date_note.setWordWrap(True)
         if reason: form.addRow("", self.date_note)
         form.addRow("Année", self.year); form.addRow("Mois", self.month)
-        self.extra.setdefault("client", QLineEdit("")); attach_memory(self.extra["client"], db, "client")
+        self.extra.setdefault("client", QLineEdit(""))
         client_row = self.alt_row(self.extra["client"], [(x, x) for x in a.get("client_alts", [])], self.extra["client"].text())
         b_pc = QPushButton("🎯 Sur le PDF"); b_pc.setObjectName("secondary"); b_pc.setToolTip("Sélectionner le client sur le PDF"); b_pc.clicked.connect(lambda: self.reselect_field("client")); client_row.layout().addWidget(b_pc)
         form.addRow("Client / destinataire", client_row)
@@ -2067,7 +2063,7 @@ class ValidateDialog(QDialog):
             cb_t = QComboBox(); cb_t.setMinimumWidth(150); cb_t.addItem("Étiquettes existantes…", None)
             for n_ in existing_tags: cb_t.addItem(n_, n_)
             cb_t.activated.connect(lambda i_, cb=cb_t: self.add_tag(cb.itemData(i_))); tag_row.addWidget(cb_t)
-        attach_memory(self.tags_edit, db, "tags", multi=True); tw = QWidget(); tw.setLayout(tag_row); form.addRow("Étiquettes (pour la recherche)", tw)
+        tw = QWidget(); tw.setLayout(tag_row); form.addRow("Étiquettes (pour la recherche)", tw)
         self.subject_box = QComboBox(); self.subject_box.setEditable(True); self.subject_box.addItem("(aucun)")
         try:
             for s_ in db.subject_all(): self.subject_box.addItem(s_["name"])
@@ -3300,80 +3296,24 @@ class SplitDialog(QDialog):
         s, k = self.plan(); return core.split_pdf(self.path, s, k, DIRS["tmp"] / f"lot_{datetime.datetime.now():%Y%m%d_%H%M%S}")
 
 
-class CommaCompleter(QCompleter):
-    """Propositions pour une liste séparée par des virgules (étiquettes) : on complète le dernier mot."""
+class StyleTestDialog(QDialog):
+    """Lecture à blanc d'un style sur ses documents classés : ce qu'il lirait aujourd'hui, comparé à ce qui est enregistré. Rien n'est écrit."""
 
-    def splitPath(self, path):
-        return [path.split(",")[-1].strip()]
-
-    def pathFromIndex(self, index):
-        w = self.widget(); txt = w.text() if w is not None else ""
-        base = txt.rsplit(",", 1)[0].strip() + ", " if "," in txt else ""
-        return base + str(index.data())
-
-
-def attach_memory(edit, db, field, multi=False):
-    """Mémoire de saisie : ce champ propose les valeurs déjà utilisées (les plus fréquentes d'abord)."""
-    try: vals = db.memo_suggest(field, "", 400)
-    except Exception: log_exception("Mémoire de saisie"); return
-    if not vals: return
-    comp = (CommaCompleter if multi else QCompleter)(vals, edit)
-    comp.setCaseSensitivity(Qt.CaseInsensitive); comp.setFilterMode(Qt.MatchContains); comp.setMaxVisibleItems(12); edit.setCompleter(comp)
-
-
-class MemoryDialog(QDialog):
-    """Mémoire de saisie : ce qu'Archiveo propose dans le formulaire d'import et dans la recherche, et les corrections apprises."""
-
-    def __init__(self, parent, db):
-        super().__init__(parent); self.db = db; self.setWindowTitle("Mémoire de saisie"); fit_screen(self, 860, 640)
+    def __init__(self, parent, name, results):
+        super().__init__(parent); self.setWindowTitle(f"Tester le style - {name}"); fit_screen(self, 960, 640)
         lay = QVBoxLayout(self)
-        intro = label("Chaque document classé alimente cette mémoire : titres, types, émetteurs, clients, étiquettes, sujets et recherches. Elle est proposée pendant la saisie (formulaire d'import) et dans les champs de recherche. Quand vous corrigez un émetteur ou un client lu de travers (par exemple « Nous Vous Recommandons » en « Bayer »), la correction est mémorisée et appliquée aux documents suivants.", "muted"); intro.setWordWrap(True); lay.addWidget(intro)
-        tabs = QTabWidget(); lay.addWidget(tabs, 1)
-        w1 = QWidget(); l1 = QVBoxLayout(w1); top = QHBoxLayout(); self.field_box = QComboBox()
-        for k, lab in ged16.FIELD_LABELS.items(): self.field_box.addItem(lab, k)
-        self.filter = QLineEdit(); self.filter.setPlaceholderText("Filtrer..."); top.addWidget(self.field_box); top.addWidget(self.filter, 1); l1.addLayout(top)
-        self.vals = QTableWidget(0, 3); self.vals.setHorizontalHeaderLabels(["Valeur", "Utilisations", "Dernière fois"]); self.vals.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.vals.setEditTriggers(QAbstractItemView.NoEditTriggers); self.vals.setSelectionBehavior(QAbstractItemView.SelectRows); l1.addWidget(self.vals, 1)
-        b_del = QPushButton("Oublier la valeur sélectionnée"); b_del.setObjectName("secondary"); b_del.clicked.connect(self.forget_value); l1.addWidget(b_del, alignment=Qt.AlignLeft)
-        tabs.addTab(w1, "Valeurs mémorisées")
-        w2 = QWidget(); l2 = QVBoxLayout(w2)
-        self.als = QTableWidget(0, 4); self.als.setHorizontalHeaderLabels(["Champ", "Lu dans le document", "Remplacé par", "Fois"]); self.als.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.als.setEditTriggers(QAbstractItemView.NoEditTriggers); self.als.setSelectionBehavior(QAbstractItemView.SelectRows); l2.addWidget(self.als, 1)
-        b_da = QPushButton("Oublier cette correction"); b_da.setObjectName("secondary"); b_da.clicked.connect(self.forget_alias); l2.addWidget(b_da, alignment=Qt.AlignLeft)
-        tabs.addTab(w2, "Corrections apprises")
-        self.stats = label("", "muted"); self.stats.setWordWrap(True); lay.addWidget(self.stats)
-        row = QHBoxLayout(); b_rb = QPushButton("↻  Reconstruire depuis mes documents"); b_rb.setObjectName("secondary"); b_rb.clicked.connect(self.rebuild)
-        cl = QPushButton("Fermer"); cl.clicked.connect(self.accept); row.addWidget(b_rb); row.addStretch(); row.addWidget(cl); lay.addLayout(row)
-        self.field_box.currentIndexChanged.connect(lambda *_: self.fill_vals()); self.filter.textChanged.connect(lambda *_: self.fill_vals())
-        self.fill_vals(); self.fill_alias()
-
-    def fill_vals(self):
-        self.vals.setRowCount(0)
-        for r in self.db.memo_list(self.field_box.currentData(), self.filter.text(), 800):
-            i = self.vals.rowCount(); self.vals.insertRow(i)
-            self.vals.setItem(i, 0, QTableWidgetItem(r["value"])); self.vals.setItem(i, 1, QTableWidgetItem(str(r["uses"]))); self.vals.setItem(i, 2, QTableWidgetItem((r["last"] or "")[:10]))
-        st = self.db.memo_stats()
-        self.stats.setText("  ·  ".join(f"{lab} : {st.get(k, 0)}" for k, lab in ged16.FIELD_LABELS.items()) + f"  ·  Corrections apprises : {st.get('alias', 0)}")
-
-    def fill_alias(self):
-        self.als.setRowCount(0)
-        for r in self.db.memo_alias_list():
-            i = self.als.rowCount(); self.als.insertRow(i)
-            for j, v in enumerate((ged16.ALIAS_LABELS.get(r["field"], r["field"]), r["raw"], r["value"], str(r["uses"]))): self.als.setItem(i, j, QTableWidgetItem(v))
-            self.als.item(i, 0).setData(Qt.UserRole, r["field"])
-
-    def forget_value(self):
-        row = self.vals.currentRow()
-        if row < 0: return
-        self.db.memo_forget(self.field_box.currentData(), self.vals.item(row, 0).text()); self.fill_vals()
-
-    def forget_alias(self):
-        row = self.als.currentRow()
-        if row < 0: return
-        self.db.memo_alias_forget(self.als.item(row, 0).data(Qt.UserRole), self.als.item(row, 1).text()); self.fill_alias(); self.fill_vals()
-
-    def rebuild(self):
-        n = self.db.memo_backfill(force=True); self.fill_vals(); QMessageBox.information(self, "Mémoire de saisie", f"Mémoire reconstruite depuis vos documents classés : {n} valeur(s) lue(s). Les recherches et les corrections apprises sont conservées.")
+        rows = []
+        for r in results:
+            if r.get("error"): rows.append((r["title"], "-", "", r["error"], None))
+            for f in r["fields"]: rows.append((r["title"], f["label"], f["stored"], f["read"], f["same"]))
+        n_ok = sum(1 for x in rows if x[4] is True); n_diff = sum(1 for x in rows if x[4] is False)
+        ban = label(f"Lecture à blanc de {len(results)} document(s) avec le style « {name} » tel qu'il est maintenant : {n_ok} lecture(s) identique(s), {n_diff} différente(s). AUCUN document n'est modifié. Pour corriger un document, utilisez Contrôles › Relire et comparer : vous choisissez chaque différence.", "muted"); ban.setWordWrap(True); lay.addWidget(ban)
+        t = QTableWidget(len(rows), 5); t.setHorizontalHeaderLabels(["Document", "Champ", "Enregistré", "Lu avec le style", "Résultat"]); t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        for i, (title, fl, st, rd, same) in enumerate(rows):
+            for j, v in enumerate((title, fl, st, rd)): t.setItem(i, j, QTableWidgetItem(str(v)))
+            res_ = QTableWidgetItem("✖ erreur" if same is None else ("✔ identique" if same else "≠ différent")); res_.setForeground(QColor("#dc2626" if same is None else ("#16a34a" if same else "#d97706"))); t.setItem(i, 4, res_)
+        lay.addWidget(t, 1)
+        r_ = QHBoxLayout(); r_.addStretch(); ok = QPushButton("Fermer"); ok.clicked.connect(self.accept); r_.addWidget(ok); lay.addLayout(r_)
 
 
 class ResetDialog(QDialog):
@@ -3491,8 +3431,6 @@ class MainWindow(QMainWindow):
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
         QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt); QTimer.singleShot(6500, self.offer_one_style)
-        try: self.setup_memory()
-        except Exception: log_exception("Mémoire de saisie")
         self.watch_seen = set(json.loads(str(self.settings.value("watch_seen", "[]")) or "[]"))
         self.watch_timer = QTimer(self); self.watch_timer.setInterval(30000); self.watch_timer.timeout.connect(self.watch_tick); self.watch_timer.start()
         log(f"Fenetre principale prete en {time.time() - self._t_start:.1f} s ({self.db.stats()['total']} document(s))")
@@ -3542,14 +3480,14 @@ class MainWindow(QMainWindow):
         btn("🏠  Accueil", 0); btn("📁  Documents", 1, "")
         self.pending_btn = btn("⏳  À classer", 1, "en attente", sub=True); self.review_btn = btn("🔎  À vérifier", 1, "à vérifier", sub=True)
         self.views_lay = QVBoxLayout(); lay.addLayout(self.views_lay)
-        btn("⬇  Importer", 9); btn("🔍  Contrôles", 10); self.keep_btn = btn("⚖  Conservation", 5, sub=True); btn("⚙  Réglages", 7)
+        btn("🎨  Styles connus", 2); btn("⬇  Importer", 9); btn("🔍  Contrôles", 10); self.keep_btn = btn("⚖  Conservation", 5, sub=True); btn("⚙  Réglages", 7)
         lay.addStretch(); lay.addWidget(label(f"Version {APP_VERSION}", "section"), alignment=Qt.AlignCenter)
         return s
 
     def build_topbar(self):
         bar = card(); l = QHBoxLayout(bar)
         self.global_search = QLineEdit(); self.global_search.setPlaceholderText("🔍  Rechercher (titre, contenu, émetteur, numéro)...")
-        self.global_search.returnPressed.connect(lambda: (self.remember_search(self.global_search.text()), self.doc_search.setText(self.global_search.text()), self.goto(1, "")))
+        self.global_search.returnPressed.connect(lambda: (self.doc_search.setText(self.global_search.text()), self.goto(1, "")))
         l.addWidget(self.global_search, 1)
         self.scan_btn = QPushButton("🖨 Scanner"); self.scan_btn.clicked.connect(self.scan_device); l.addWidget(self.scan_btn)
         self.update_btn = QPushButton("⬆ Mises à jour"); self.update_btn.setObjectName("secondary"); self.update_btn.clicked.connect(self.open_updates); l.addWidget(self.update_btn)
@@ -3566,7 +3504,7 @@ class MainWindow(QMainWindow):
     def goto(self, idx, status=None):
         self.stack.setCurrentIndex(idx)
         if idx == 1: self.status_filter = status or ""
-        par = {2: 7, 4: 7, 6: 7, 3: 1, 8: 1}.get(idx)                                               # pages sans entrée propre : on éclaire leur rubrique
+        par = {4: 7, 6: 7, 3: 1, 8: 1}.get(idx)                                               # pages sans entrée propre : on éclaire leur rubrique
         for b, i, s in self.nav: b.setChecked((i == idx and (idx != 1 or s == (status or ""))) or (par is not None and i == par and not s))
         self.refresh()
 
@@ -3868,6 +3806,7 @@ class MainWindow(QMainWindow):
         w = QWidget(); w.setObjectName("page"); l = QVBoxLayout(w); l.setContentsMargins(18, 14, 18, 18)
         l.addWidget(label("Styles de documents connus", "h1"))
         l.addWidget(label("Chaque style appris (logo, étiquettes fixes et leur position, mise en page, zones) permet de lire automatiquement les prochains documents du même émetteur. Chaque confirmation « même style » le rend plus précis.", "muted"))
+        ban_ = label("Personnaliser, dupliquer, enseigner, figer, tester ou fusionner un style ne modifie jamais les documents déjà classés : seuls les prochains imports en profitent. Pour corriger des documents existants, utilisez Contrôles › Relire et comparer (vous choisissez chaque différence).", "muted"); ban_.setWordWrap(True); l.addWidget(ban_)
         self.tpl_list = QListWidget(); self.tpl_list.setIconSize(QSize(132, 80)); self.tpl_list.setSpacing(3); self.tpl_list.setStyleSheet("QListWidget::item { padding: 6px; font-size: 14px; }")
         self.tpl_filter = QLineEdit(); self.tpl_filter.setPlaceholderText("🔎 Filtrer les styles (nom, type, rangement, émetteur)..."); self.tpl_filter.textChanged.connect(self.filter_styles)
         left_w = QWidget(); ll = QVBoxLayout(left_w); ll.setContentsMargins(0, 0, 0, 0); ll.addWidget(self.tpl_filter); ll.addWidget(self.tpl_list, 1)
@@ -3890,6 +3829,12 @@ class MainWindow(QMainWindow):
                                 ("🧹 Un seul style par type...", "Fusionne les styles d'un même type de document (les documents importés ne sont pas modifiés)", self.styles_per_type_ui)):
             b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setToolTip(tip_); b_.clicked.connect(fn_); r2.addWidget(b_)
         r2.addStretch(); l.addLayout(r2)
+        r3 = QHBoxLayout()
+        for txt_, tip_, fn_ in (("⧉ Dupliquer le style...", "Copie le style pour le personnaliser sans toucher à l'original ni aux documents classés", self.duplicate_template_ui),
+                                ("🔒 Figer / libérer le style", "Un style figé ne change plus tout seul pendant les imports ; vous pouvez toujours le modifier vous-même", self.lock_template_ui),
+                                ("🔬 Tester sur ses documents...", "Relit les documents classés avec ce style et montre les différences, sans rien modifier", self.test_template)):
+            b_ = QPushButton(txt_); b_.setObjectName("secondary"); b_.setToolTip(tip_); b_.clicked.connect(fn_); r3.addWidget(b_)
+        r3.addStretch(); l.addLayout(r3)
         return w
 
     def page_categories(self):
@@ -4267,8 +4212,6 @@ class MainWindow(QMainWindow):
         except Exception: log_exception("Echeances du tableau de bord")
         try: self.fill_import_page(s)
         except Exception: log_exception("Page Importer")
-        try: self.refresh_memory_model()
-        except Exception: log_exception("Mémoire de saisie : propositions")
         self.recent.clear()
         for r in s["recent"]:
             it = QListWidgetItem(f"📄 {r['title']}   -   importé le {r['imported_at'][:16].replace('T', ' ')}"); it.setData(Qt.UserRole, r["stored_path"]); self.recent.addItem(it)
@@ -4279,11 +4222,12 @@ class MainWindow(QMainWindow):
         self.tpl_list.blockSignals(True); self.tpl_list.clear()
         try: ndocs = {r_[0]: r_[1] for r_ in self.db.conn.execute("SELECT template_id, COUNT(*) FROM documents WHERE template_id IS NOT NULL GROUP BY template_id")}
         except Exception: ndocs = {}
+        locked_ = self.db.style_locked_ids()
         for t in self.db.templates():
             try: n_lab = len(json.loads(t.get("label_sig") or "[]"))
             except Exception: n_lab = 0
             l2 = f"{t['doc_type'] or 'Document'} → {t['category'] or '-'}" + (f"  |  {t['issuer_name']}" if t.get("issuer_name") else "")
-            l3 = f"{ndocs.get(t['id'], 0)} document(s)  |  {len(t['zones'])} zones  |  {n_lab} étiquettes fixes  |  {int(t.get('sig_samples') or 0)} confirmation(s)"
+            l3 = f"{ndocs.get(t['id'], 0)} document(s)  |  {len(t['zones'])} zones  |  {n_lab} étiquettes fixes  |  {int(t.get('sig_samples') or 0)} confirmation(s)" + ("  |  🔒 figé" if t["id"] in locked_ else "")
             it = QListWidgetItem(f"{t['name']}\n{l2}\n{l3}")
             it.setData(Qt.UserRole, t["id"]); it.setData(Qt.UserRole + 1, fold_text(f"{t['name']} {t['doc_type']} {t['category']} {t.get('issuer_name') or ''}"))
             for z in t["zones"]:
@@ -5061,7 +5005,7 @@ class MainWindow(QMainWindow):
         bc.clicked.connect(lambda: (QApplication.clipboard().setText(f"{APP_NAME} {APP_VERSION} ({core.BUILD_DATE})"), self.statusBar().showMessage("Numéro de version copié.", 3000))); bf = QPushButton("🧪 Contrôle de fiabilité de la lecture"); bf.setObjectName("secondary"); bf.clicked.connect(self.reliability_check); rv.addWidget(bv); rv.addWidget(bc); rv.addWidget(bf); rv.addStretch(); v0.addLayout(rv); l.addWidget(c0)
         cos = card(); vos = QVBoxLayout(cos); vos.addWidget(label("Un seul style par type de document", "h2"))
         vos.addWidget(label("Un nouveau style d'un type qui en a déjà un s'ajoute à celui-ci (nouvelles mises en page, nouvelles zones) au lieu d'en créer un second : le style évolue. Les documents déjà importés ne sont jamais relus ni modifiés.", "muted"))
-        self.os_cb = QCheckBox("Un seul style par type de document"); self.os_cb.setChecked(str(self.settings.value("one_style", "true")).lower() == "true")
+        self.os_cb = QCheckBox("Un seul style par type de document"); self.os_cb.setChecked(str(self.settings.value("one_style", "false")).lower() == "true")
         self.os_cb.toggled.connect(lambda v: (self.settings.setValue("one_style", "true" if v else "false"), self.apply_v15_settings())); vos.addWidget(self.os_cb)
         ros = QHBoxLayout(); bos = QPushButton("🧹 Simplifier mes styles existants..."); bos.clicked.connect(self.styles_per_type_ui); ros.addWidget(bos); ros.addStretch(); vos.addLayout(ros); l.addWidget(cos)
         ccf = card(); vcf = QVBoxLayout(ccf); vcf.addWidget(label("Configuration (types, rangements, étiquettes, règles, styles)", "h2"))
@@ -5873,7 +5817,10 @@ class MainWindow(QMainWindow):
         self.dash_more.setVisible(bool(on)); self.dash_more_btn.setText("▾  Masquer les graphiques et statistiques" if on else "▸  Afficher les graphiques et statistiques"); self.settings.setValue("dash_more", "true" if on else "false")
 
     def apply_v15_settings(self):
-        try: ged15.configure(str(self.settings.value("one_style", "true")).lower() == "true")
+        try:
+            if str(self.settings.value("styles_comme_avant_155", "")) != "done":                     # 15.5 : retour aux styles connus d'avant (un style par émetteur / mise en page)
+                self.settings.setValue("one_style", "false"); self.settings.setValue("styles_comme_avant_155", "done")
+            ged15.configure(str(self.settings.value("one_style", "false")).lower() == "true")
         except Exception: log_exception("Reglages 15")
 
     def apply_ui_scale(self):
@@ -5973,7 +5920,7 @@ class MainWindow(QMainWindow):
     def offer_one_style(self):
         """Une seule fois : si des types ont plusieurs styles, propose de les simplifier (aucun document n'est touché)."""
         try:
-            if str(self.settings.value("one_style_offer_15", "")) == "done" or str(self.settings.value("one_style", "true")).lower() != "true": return
+            if str(self.settings.value("one_style_offer_15", "")) == "done" or str(self.settings.value("one_style", "false")).lower() != "true": return
             groups = self.db.style_type_groups()
             if not groups: return
             self.settings.setValue("one_style_offer_15", "done")
@@ -6236,11 +6183,11 @@ class MainWindow(QMainWindow):
                                                  ("📊", "Tableau annuel", "Année par année : net de chaque mois, total, moyenne.", "Ouvrir...", self.payslip_table_ui),
                                                  ("🕳", "Mois manquants", "Trous au milieu des séries (fiches de paie, factures mensuelles).", "Voir les trous...", self.show_gaps),
                                                  ("📈", "Synthèse mensuelle", "Totaux par type, émetteur, client et année ; export comptable.", "Ouvrir...", self.show_summary))),
-                  ("Styles et classement", (("📊", "Fiabilité des styles", "Part de lectures justes de chaque style.", "Voir...", self.reliability_ui),
-                                             ("🧹", "Un seul style par type", "Fusionner les styles d'un même type de document.", "Simplifier...", self.styles_per_type_ui),
+                  ("Styles et classement", (("🎨", "Styles connus", "Voir, personnaliser, dupliquer, figer et tester les styles sans toucher aux documents classés.", "Ouvrir...", lambda: self.goto(2)),
+                                             ("📊", "Fiabilité des styles", "Part de lectures justes de chaque style.", "Voir...", self.reliability_ui),
+                                             ("🧹", "Un seul style par type", "Fusionner les styles d'un même type de document (facultatif).", "Simplifier...", self.styles_per_type_ui),
                                              ("🗂", "Types et rangements", "Choisir le rangement de chaque type de document.", "Ouvrir...", self.types_rangements_ui),
-                                             ("⚖", "Relire et comparer", "Relire les documents et choisir les différences à appliquer.", "Comparer...", self.reread_compare_ui),
-                                             ("🧠", "Mémoire de saisie", "Valeurs, corrections et recherches mémorisées : proposées dans le formulaire d'import et dans la recherche.", "Ouvrir...", self.memory_ui))),
+                                             ("⚖", "Relire et comparer", "Relire les documents et choisir les différences à appliquer.", "Comparer...", self.reread_compare_ui))),
                   ("Sécurité", (("🛡", "Intégrité de l'archive", "Fichiers présents, taille, PDF lisibles, empreinte SHA-256.", "Contrôler...", self.open_integrity),
                                 ("🕘", "Points de restauration", "Revenir à l'état de la base avant un changement.", "Ouvrir...", self.restore_points_ui),
                                 ("🧪", "Fiabilité de la lecture", "Mesure la qualité de lecture sur vos documents.", "Lancer...", self.reliability_check),
@@ -6273,28 +6220,40 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "Réinitialiser", "Archiveo va redémarrer et remettre à zéro ce qui est coché.")
         self.restart_app()
 
-    # ----- mémoire de saisie
-    def setup_memory(self):
-        """Mémoire de saisie : les champs de recherche proposent les valeurs déjà utilisées et les recherches précédentes."""
-        try: self.db.memo_backfill()
-        except Exception: log_exception("Mémoire de saisie : reconstruction")
-        self.memo_comps = []
-        for w in (self.global_search, self.doc_search):
-            comp = QCompleter([], w); comp.setCaseSensitivity(Qt.CaseInsensitive); comp.setFilterMode(Qt.MatchContains); comp.setMaxVisibleItems(14); w.setCompleter(comp); self.memo_comps.append(comp)
-        self.doc_search.editingFinished.connect(lambda: self.remember_search(self.doc_search.text()))
-        self.refresh_memory_model()
+    def duplicate_template_ui(self):
+        """Copie un style pour le personnaliser sans toucher à l'original ni aux documents classés."""
+        it = self.tpl_list.currentItem()
+        if not it: QMessageBox.information(self, "Style", "Sélectionnez un style dans la liste."); return
+        tid = it.data(Qt.UserRole); name = it.text().split("\n")[0]
+        new_name, ok = QInputDialog.getText(self, "Dupliquer le style", "Nom de la copie (l'original et les documents classés ne sont pas touchés) :", text=f"{name} (copie)")
+        if not ok or not new_name.strip(): return
+        self.db.restore_point("duplication d'un style", force=True)
+        try: nid = self.db.duplicate_template(tid, new_name.strip())
+        except Exception as e: log_exception("Duplication du style"); QMessageBox.warning(self, "Style", f"Duplication impossible :\n{e}"); return
+        self.db.log_action("style", None, f"Style #{tid} dupliqué en #{nid}"); self.refresh()
+        for k in range(self.tpl_list.count()):
+            if self.tpl_list.item(k).data(Qt.UserRole) == nid: self.tpl_list.setCurrentRow(k); break
+        QMessageBox.information(self, "Style dupliqué", "La copie lit les mêmes documents que l'original tant que vous ne l'avez pas modifiée.\nPersonnalisez-la : ✎ Modifier (zones, émetteur imposé, rangement), 🧠 Enseigner avec d'autres documents, puis gardez la meilleure. Aucun document classé n'a été touché.")
 
-    def remember_search(self, q):
-        try: self.db.memo_search_remember(q)
-        except Exception: log_exception("Mémoire de saisie : recherche")
+    def lock_template_ui(self):
+        """Fige un style : les imports ne le font plus évoluer tout seuls (mise en page, valeur finale, émetteur, zones). Vous pouvez toujours le modifier vous-même."""
+        it = self.tpl_list.currentItem()
+        if not it: QMessageBox.information(self, "Style", "Sélectionnez un style dans la liste."); return
+        tid = it.data(Qt.UserRole); locked = self.db.style_is_locked(tid)
+        self.db.style_set_locked(tid, not locked); self.refresh()
+        QMessageBox.information(self, "Style libéré" if locked else "Style figé", "Ce style évolue de nouveau avec les imports." if locked else "Ce style est figé : les prochains imports ne le modifient plus (mise en page, valeur finale, émetteur, zones).\nVous pouvez toujours le modifier ou l'enseigner vous-même.")
 
-    def refresh_memory_model(self):
-        if not getattr(self, "memo_comps", None): return
-        terms = self.db.memo_search_terms()
-        for comp in self.memo_comps: comp.model().setStringList(terms)
-
-    def memory_ui(self):
-        MemoryDialog(self, self.db).exec(); self.refresh_memory_model()
+    def test_template(self):
+        """Lecture à blanc : relit les documents classés d'un style avec le style tel qu'il est, et montre les différences. Rien n'est écrit."""
+        it = self.tpl_list.currentItem()
+        if not it: QMessageBox.information(self, "Style", "Sélectionnez un style dans la liste."); return
+        tid = it.data(Qt.UserRole); name = it.text().split("\n")[0]
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: res = self.db.style_test_documents(tid, 30)
+        except Exception as e: QApplication.restoreOverrideCursor(); log_exception("Test du style"); QMessageBox.warning(self, "Style", f"Test impossible :\n{e}"); return
+        QApplication.restoreOverrideCursor()
+        if not res: QMessageBox.information(self, "Tester le style", "Aucun document classé n'est rattaché à ce style : rien à tester."); return
+        self.release_previews(); StyleTestDialog(self, name, res).exec()
 
     def show_document(self, doc_id):
         """Ouvre la liste des documents sans aucun filtre et sélectionne le document demandé."""
@@ -6435,14 +6394,14 @@ class MainWindow(QMainWindow):
                         fid = self.db.field_add(fk, "texte")
                         if fid: self.db.field_set(did, fid, str(fv).strip())
                 self.db.auto_events(did)
-                if a.get("template_id"): self.db.learn_template_issuer(a["template_id"], vals.get("issuer"))
+                if a.get("template_id") and not self.db.style_is_locked(a["template_id"]): self.db.learn_template_issuer(a["template_id"], vals.get("issuer"))
                 self.db.record_date_feedback(did, a.get("template_id"), vals.get("issuer"), a.get("date_text") or a.get("text", ""), a.get("date", ""), vals.get("date", ""), "import")
                 ftext = a.get("date_text") or a.get("text", "")
                 self.db.record_field_feedback("amount", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("amount", ""), vals.get("amount", ""), "import")
                 self.db.record_field_feedback("client", did, a.get("template_id"), vals.get("issuer"), ftext, (a.get("fields") or {}).get("client", ""), (vals.get("fields") or {}).get("client", ""), "import")
                 try:
                     wp_ = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
-                    self.db.learn_field_position("amount", a, vals.get("amount"), wp_, a.get("template_id"), vals.get("issuer"), vals.get("doc_type"))
+                    if not self.db.style_is_locked(a.get("template_id")): self.db.learn_field_position("amount", a, vals.get("amount"), wp_, a.get("template_id"), vals.get("issuer"), vals.get("doc_type"))
                 except Exception: log_exception("Apprentissage de l'emplacement de la valeur finale")
                 self.db.record_field_feedback("number", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("number", ""), vals.get("number", ""), "import")
                 self.db.record_field_feedback("issuer", did, a.get("template_id"), vals.get("issuer"), ftext, a.get("issuer", ""), vals.get("issuer", ""), "import")
@@ -6455,7 +6414,7 @@ class MainWindow(QMainWindow):
                 self.db.detect_reminders(did)
                 if auto: self.db.auto_mark(did, "classé automatiquement")
                 picked_ = getattr(dlg, "picked_zones", {}) or {}
-                for zf, pz in picked_.items():                  # ce que vous avez designe a la main fait foi : memorise tout de suite, sans question
+                for zf, pz in (picked_.items() if not self.db.style_is_locked(a.get("template_id")) else ()):                  # ce que vous avez designe a la main fait foi : memorise tout de suite, sans question
                     if zf in getattr(dlg, "picked_done", set()): continue          # deja appris pendant l'import
                     if zf == "montant":
                         wp2 = a.get("work_path") if a.get("work_path") and Path(a["work_path"]).exists() else a["path"]
@@ -6466,7 +6425,7 @@ class MainWindow(QMainWindow):
                         self.statusBar().showMessage(f"Zone « {zf} » du style mise à jour d'après votre sélection.", 6000)
                 if dlg is not None and not picked_ and not auto: self.offer_zone_fix(a, vals, did)
         except Exception: log_exception("Regles d'import")
-        if a.get("template_id") and a.get("page_sig") and (a.get("confirmed") or a.get("template_score", 1) < 0.98):
+        if a.get("template_id") and a.get("page_sig") and not self.db.style_is_locked(a["template_id"]) and (a.get("confirmed") or a.get("template_score", 1) < 0.98):
             try:
                 self.db.reinforce_template(a["template_id"], a.get("page_hash", ""), a["page_sig"]); reinforced += 1
                 if a.get("pages_sig"): self.db.reinforce_pages(a["template_id"], a["pages_sig"])

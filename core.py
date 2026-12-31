@@ -7745,7 +7745,3 @@ try:
     import ged15  # noqa : modules Archiveo 15 (retouche en lot intelligente, familles, configuration, fiches autonomes, tableau de paie, relecture comparee)
 except Exception:
     log_exception("Chargement de ged15")
-try:
-    import ged16  # noqa : memoire de saisie (propositions, corrections apprises, recherches)
-except Exception:
-    log_exception("Chargement de ged16")

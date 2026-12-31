@@ -7,17 +7,18 @@ GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA**
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
 
-## Version 15.5 (30/12/2026) : mémoire de saisie
-- **Propositions pendant la saisie** : dans le formulaire d'import, les champs Titre, Type, Émetteur, Client et Étiquettes proposent les valeurs déjà utilisées (les plus fréquentes d'abord). Cela évite les variantes (« Fiche de paie » / « Fiche de paie Laurent ») qui compliquent les recherches.
-- **Propositions dans la recherche** : la barre de recherche du haut et celle de la page Documents proposent vos dernières recherches, puis émetteurs, types, clients, étiquettes, sujets et titres.
-- **Corrections apprises** : quand vous corrigez un émetteur ou un client lu de travers, Archiveo le remplace tout seul aux documents suivants et l'indique (« 🧠 Mémoire »). Rétablir la lecture d'origine oublie la correction. Le type de document n'est jamais remplacé tout seul.
-- **Gestion** : page Contrôles › « 🧠 Mémoire de saisie » (valeurs, corrections, recherches ; oublier, reconstruire depuis les documents déjà classés). La reconstruction se fait automatiquement une fois au premier démarrage.
+## Version 15.5 (30/12/2026) : styles connus comme avant, personnalisables
+- **Retour aux styles d'avant** : un style par émetteur et par mise en page. « Un seul style par type » reste disponible (Contrôles, Styles) mais n'est plus actif ni proposé au démarrage. La page **🎨 Styles connus** est de nouveau dans le menu de gauche.
+- **⧉ Dupliquer** : copie un style (zones, logos, mises en page apprises) pour le personnaliser sans toucher à l'original ; la copie n'a aucun document rattaché.
+- **🔒 Figer / libérer** : un style figé n'évolue plus pendant les imports (mise en page, valeur finale, émetteur, zones) ; vous gardez la main pour le modifier (✎) ou l'enseigner (🧠). Les styles figés sont marqués dans la liste.
+- **🔬 Tester sur ses documents** : lecture à blanc des 30 derniers documents classés du style avec le style tel qu'il est : date, valeur finale, émetteur enregistrés / lus, identique ou différent. Rien n'est écrit.
+- **Garantie** : modifier, dupliquer, enseigner, figer, tester ou fusionner un style ne change jamais le contenu des documents déjà classés (fusion : seul le lien interne vers le style change). Pour corriger des documents, **Contrôles › Relire et comparer** : vous choisissez chaque différence.
 
 ## Version 15.4 (30/12/2026) : réinitialiser tout
-- **Outils › Sécurité › « 🧨 Réinitialiser... »** (aussi dans la page Contrôles) : documents et base (styles et apprentissage compris), réglages, caches, sauvegardes, anciens journaux. Confirmation en tapant REINITIALISER ; sauvegardes jamais cochées d'avance ; par défaut les anciennes données sont déplacées dans `Data\Reinitialisation_AAAAMMJJ_HHMMSS` ; suppression définitive en option. Fait au redémarrage, quand aucun fichier n'est ouvert.
+- Outils › Sécurité › « 🧨 Réinitialiser... » : documents et base, réglages, caches, sauvegardes, journaux au choix ; confirmation par un mot à taper ; anciennes données mises de côté (suppression définitive en option).
 
 ## Version 15.3 (29/12/2026) : plus rapide, et « Découper et retoucher »
-- Lecture des scans plus rapide, cache de lecture sur disque (800 Mo maximum), « ✂ Découper et retoucher » à l'import. Précision de l'IA « Standard » = lecture bien plus rapide.
+- Lecture des scans plus rapide, cache de lecture (800 Mo maximum), « ✂ Découper et retoucher » à l'import. Précision de l'IA « Standard » = lecture bien plus rapide.
 
 ## Version 15.2 (29/12/2026) : correction du démarrage
 - Pages « Importer » et « Contrôles » recréées, message d'erreur de démarrage avec la cause, test de structure.

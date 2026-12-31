@@ -570,3 +570,78 @@ def _save_template(self, name, doc_type, category, anchors, zones, *a, **k):
 
 
 core.Database.save_template = _save_template
+
+
+# ================================================================== 8. STYLES CONNUS : DUPLIQUER, FIGER, TESTER A BLANC (aucun document classe n'est touche)
+@_ext
+def style_locked_ids(self):
+    try:
+        return {int(x) for x in json.loads(self.meta_get("locked_styles", "[]") or "[]")}
+    except (ValueError, TypeError):
+        return set()
+
+
+@_ext
+def style_is_locked(self, tid):
+    try:
+        return bool(tid) and int(tid) in self.style_locked_ids()
+    except (ValueError, TypeError):
+        return False
+
+
+@_ext
+def style_set_locked(self, tid, locked=True):
+    """Un style fige n'evolue plus tout seul pendant les imports (mise en page, valeur finale, emetteur, zones). Les modifications faites par l'utilisateur restent possibles."""
+    cur = self.style_locked_ids()
+    (cur.add if locked else cur.discard)(int(tid))
+    self.meta_set("locked_styles", json.dumps(sorted(cur)))
+    log(f"Style #{tid} {'fige' if locked else 'libere'}")
+
+
+@_ext
+def duplicate_template(self, tid, name=None):
+    """Copie un style (infos, signature, mises en page apprises, zones avec leurs logos) sous un autre nom. Aucun document n'est rattache a la copie et aucun document n'est modifie."""
+    t = self.conn.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone()
+    if not t:
+        raise ValueError("Style introuvable")
+    cols = [k for k in t.keys() if k != "id"]
+    d = {k: t[k] for k in cols}
+    d["name"] = (name or "").strip() or f"{t['name']} (copie)"
+    d["created_at"] = datetime.now().isoformat()
+    new = self.conn.execute(f"INSERT INTO templates({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", [d[k] for k in cols]).lastrowid
+    for z in self.conn.execute("SELECT * FROM zones WHERE template_id=?", (tid,)).fetchall():
+        zc = [k for k in z.keys() if k not in ("id", "template_id")]
+        self.conn.execute(f"INSERT INTO zones(template_id,{','.join(zc)}) VALUES (?,{','.join('?' * len(zc))})", [new] + [z[k] for k in zc])
+    self.conn.commit()
+    log(f"Style #{tid} duplique en #{new} : {d['name']}")
+    return new
+
+
+def _same_value(key, a, b):
+    if key == "amount":
+        try:
+            return abs(_amount_float(a) - _amount_float(b)) < 0.005
+        except Exception:
+            pass
+    return fold(str(a or "")) == fold(str(b or ""))
+
+
+@_ext
+def style_test_documents(self, tid, limit=30):
+    """Lecture a blanc : relit les documents classes d'un style avec le style tel qu'il est maintenant et compare a ce qui est enregistre. N'ecrit RIEN dans la base ni sur les documents.
+    Retourne [{'id','title','error','fields':[{'label','stored','read','same'}]}]."""
+    out = []
+    tpls, issuers = self.templates(), self.known_issuers()
+    for d in self.template_documents(tid, limit):
+        r = self.conn.execute("SELECT doc_date, amount, issuer FROM documents WHERE id=?", (d["id"],)).fetchone()
+        item = {"id": d["id"], "title": d["title"], "error": "", "fields": []}
+        try:
+            b = core.analyze_pdf(d["stored_path"], tpls, force_tpl_id=tid, known_issuers=issuers)
+            for label_, key, stored in (("Date", "date", r["doc_date"]), ("Valeur finale", "amount", r["amount"]), ("Émetteur", "issuer", r["issuer"])):
+                read = b.get(key) or ""
+                item["fields"].append({"label": label_, "stored": stored or "", "read": read, "same": _same_value(key, read, stored)})
+        except Exception as e:
+            log_exception(f"Test du style #{tid} sur le document {d['id']}")
+            item["error"] = str(e)
+        out.append(item)
+    return out

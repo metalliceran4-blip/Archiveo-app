@@ -282,5 +282,5 @@ Journal de build 15.5 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [NON EXECUTE] rendu reel Qt des themes
 
 === 15.2 a 15.5 ===
-[OK] pages Importer/Controles ; test de structure (methodes, attributs, core.*, db.memo_*) ; scan_page 1 lecture IA de moins ; cache de lecture ; Decouper et retoucher ; reinitialisation (5 scenarios) ; memoire de saisie : propositions, corrections apprises (appliquer, renforcer, retablir), recherches, reconstruction, oubli (8 tests dans un interpreteur separe)
-[NON EXECUTE] gains de temps reels ; completeurs, boite Memoire de saisie et redemarrage avec le vrai Qt ; Windows reel
+[OK] pages Importer/Controles ; test de structure ; scan_page 1 lecture IA de moins ; cache de lecture ; Decouper et retoucher ; reinitialisation (5 scenarios) ; styles : duplication, style fige, test a blanc (table documents identique avant / apres), reglages par defaut
+[NON EXECUTE] gains de temps reels ; dialogues et menu avec le vrai Qt ; lecture reelle de PDF par le test a blanc (analyse simulee)
