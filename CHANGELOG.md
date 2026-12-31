@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 15.6 (31/12/2026)
+- Champ « Type » en liste déroulante : à l'import (fenêtre de rangement), dans l'assistant de style et dans l'éditeur de style, le type se choisit parmi les types déjà connus (les plus utilisés d'abord, puis ceux des styles, puis les types usuels, sans doublon) ou se tape librement avec complétion. Des types toujours identiques rendent les filtres plus fiables (plus de « Fiche de paie lau » à côté de « Fiche de paie »).
 ## 15.5 (30/12/2026)
 - Styles connus « comme avant » : « Un seul style par type » est désormais facultatif et désactivé par défaut (retour à un style par émetteur / mise en page) ; la page « 🎨 Styles connus » est de nouveau dans le menu de gauche (et dans Contrôles).
 - Personnaliser sans toucher aux scans effectués : ⧉ Dupliquer un style (zones, logos, mises en page apprises copiés ; aucun document rattaché à la copie), 🔒 Figer un style (les imports ne le font plus évoluer : mise en page, valeur finale, émetteur, zones ; vous pouvez toujours le modifier ou l'enseigner vous-même), 🔬 Tester sur ses documents (lecture à blanc : ce que le style lirait aujourd'hui comparé à ce qui est enregistré, rien n'est écrit). Modifier, enseigner, dupliquer, figer, tester et fusionner un style ne modifient jamais les documents déjà classés ; pour corriger des documents, Contrôles › Relire et comparer.

@@ -645,3 +645,22 @@ def style_test_documents(self, tid, limit=30):
             item["error"] = str(e)
         out.append(item)
     return out
+
+
+# ================================================================== 9. TYPES DE DOCUMENTS DEJA CONNUS (liste deroulante du champ « Type »)
+DEFAULT_DOC_TYPES = ("Facture", "Fiche de paie", "Relevé bancaire", "Contrat", "Impôts", "Assurance", "Justificatif", "Devis", "Document")
+
+
+@_ext
+def known_doc_types(self):
+    """Types deja utilises (les plus frequents d'abord), types des styles connus, puis types usuels : sans doublon (casse et accents ignores). Sert a la liste deroulante du champ « Type »."""
+    seen, out = set(), []
+    try: rows = sorted(self.doc_type_counts(), key=lambda r: (-int(r[1]), fold(r[0])))
+    except Exception: rows = []
+    try: tpl = [t.get("doc_type") or "" for t in self.templates()]
+    except Exception: tpl = []
+    for t in [r[0] for r in rows] + sorted(tpl, key=fold) + list(DEFAULT_DOC_TYPES):
+        t = (t or "").strip(); k = fold(t)
+        if t and k not in seen:
+            seen.add(k); out.append(t)
+    return out

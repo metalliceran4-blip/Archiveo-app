@@ -1616,7 +1616,7 @@ class StyleWizard(QDialog):
         l2.addWidget(label("Dernières questions", "step"))
         form = make_form()
         self.q_type = QComboBox(); self.q_type.setEditable(True)
-        self.q_type.addItems(["Facture", "Fiche de paie", "Contrat", "Relevé bancaire", "Impôts", "Assurance", "Justificatif", "Devis", "Document"])
+        self.q_type.addItems(db.known_doc_types())
         self.q_issuer = QLineEdit()
         self.q_cat = QComboBox(); self.q_cat.addItems(db.categories())
         b_new = QPushButton("+"); b_new.setObjectName("secondary"); b_new.setFixedWidth(34); b_new.clicked.connect(self.new_cat)
@@ -1824,7 +1824,7 @@ class TemplateEditor(QDialog):
         side = QVBoxLayout(); form = make_form()
         self.name = QLineEdit(Path(pdf_path).stem)
         self.doc_type = QComboBox(); self.doc_type.setEditable(True)
-        self.doc_type.addItems(["Facture", "Fiche de paie", "Contrat", "Relevé bancaire", "Impôts", "Assurance", "Justificatif", "Document"])
+        self.doc_type.addItems(db.known_doc_types())
         self.category = QComboBox(); self.category.addItems(db.categories())
         self.anchors = QLineEdit(); self.anchors.setPlaceholderText("mots repères optionnels, séparés par des virgules")
         self.issuer_name = QLineEdit(); self.issuer_name.setPlaceholderText("optionnel : émetteur imposé à tous les documents du style")
@@ -1964,6 +1964,22 @@ class TemplateEditor(QDialog):
         self.accept()
 
 
+class TypeCombo(QComboBox):
+    """Champ « Type » : liste déroulante des types déjà connus (les plus utilisés d'abord), avec saisie libre et complétion ; même interface qu'un champ texte (text, setText, textChanged)."""
+
+    def __init__(self, values, current=""):
+        super().__init__(); self.setEditable(True); self.setInsertPolicy(QComboBox.NoInsert)
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); self.setMinimumContentsLength(18); self.setMaxVisibleItems(18)
+        self.addItems([v for v in values if v]); self.setCurrentIndex(-1); self.setEditText(current or "")
+        self.setToolTip("Choisissez un type déjà connu (utile pour les filtres) ou tapez-en un nouveau.")
+
+    def text(self): return self.currentText()
+    def setText(self, t): self.setEditText(t or "")
+
+    @property
+    def textChanged(self): return self.editTextChanged
+
+
 class ValidateDialog(QDialog):
     LATER = 2
     RETOUCH = 3
@@ -2021,7 +2037,7 @@ class ValidateDialog(QDialog):
         self.title = QLineEdit(a["title"]); self.category = QComboBox(); self.category.addItems(db.categories()); self.category.setCurrentText(a["category"])
         b_new = QPushButton("+"); b_new.setObjectName("secondary"); b_new.setFixedWidth(34); b_new.clicked.connect(self.new_cat)
         row = QHBoxLayout(); row.addWidget(self.category, 1); row.addWidget(b_new)
-        self.doc_type = QLineEdit(a["doc_type"]); self.issuer = QLineEdit(a["issuer"]); self.number = QLineEdit(a["number"]); self.amount = QLineEdit(a["amount"])
+        self.doc_type = TypeCombo(db.known_doc_types(), a["doc_type"]); self.issuer = QLineEdit(a["issuer"]); self.number = QLineEdit(a["number"]); self.amount = QLineEdit(a["amount"])
         self.date = QLineEdit(a["date"]); self.date.setPlaceholderText("AAAA-MM-JJ"); self.year = QLineEdit(a["year"]); self.month = QLineEdit(a["month"])
         self.extra = {k: QLineEdit(v) for k, v in a["fields"].items()}
         form.addRow("Titre", self.title); form.addRow("Rangement", row); form.addRow("Type", self.doc_type)

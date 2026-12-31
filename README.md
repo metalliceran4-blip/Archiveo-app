@@ -1,11 +1,14 @@
-# Archiveo 15.5
+# Archiveo 15.6
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.5.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.6.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 15.6 (31/12/2026) : liste déroulante des types connus
+- Le champ **Type** (fenêtre de rangement à l'import, assistant et éditeur de style) est une liste déroulante : types déjà utilisés (les plus fréquents en tête), types des styles, types usuels, sans doublon. La saisie libre reste possible, avec complétion. Résultat : des types homogènes, donc des filtres fiables.
 
 ## Version 15.5 (30/12/2026) : styles connus comme avant, personnalisables
 - **Retour aux styles d'avant** : un style par émetteur et par mise en page. « Un seul style par type » reste disponible (Contrôles, Styles) mais n'est plus actif ni proposé au démarrage. La page **🎨 Styles connus** est de nouveau dans le menu de gauche.
