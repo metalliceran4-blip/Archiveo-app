@@ -5128,8 +5128,12 @@ class MainWindow(QMainWindow):
         crs = card(); vrs = QVBoxLayout(crs); vrs.addWidget(label("Réinitialiser Archiveo", "h2"))
         lrs = label("Remet à zéro les documents et la base (styles et apprentissage compris), les réglages et les caches, en entier ou en partie. Les anciennes données sont mises de côté dans un dossier « Reinitialisation_... » : rien n'est supprimé sauf si vous le demandez.", "muted"); lrs.setWordWrap(True); vrs.addWidget(lrs)
         brs = QPushButton("🧨  Réinitialiser..."); brs.setObjectName("secondary"); brs.clicked.connect(self.reset_all_ui); vrs.addWidget(brs); l.addWidget(crs)
+        cao = card(); vao = QVBoxLayout(cao); vao.addWidget(label("OCR automatique à l'import", "h2"))
+        lao = label("Quand le texte d'un document est mal reconnu (scan sans texte, texte du PDF illisible, lecture faible), Archiveo lance ou relance l'OCR tout seul, en haute définition si besoin, et garde la meilleure lecture. Le texte d'origine du PDF est conservé s'il est meilleur. Plus lent sur les scans difficiles.", "muted"); lao.setWordWrap(True); vao.addWidget(lao)
+        self.aocr_cb = QCheckBox("OCR automatique quand le texte est mal reconnu"); self.aocr_cb.setChecked(str(self.settings.value("auto_ocr", "true")).lower() == "true")
+        self.aocr_cb.toggled.connect(lambda v: (self.settings.setValue("auto_ocr", "true" if v else "false"), self.apply_v15_settings())); vao.addWidget(self.aocr_cb); l.addWidget(cao)
         self.diag_rows = []
-        groups = (("Général", ("À propos", "Affichage", "Documents déjà classés", "Verrouillage")), ("Classement", ("Classement automatique", "Un seul style", "Apprentissage", "Destinataires", "Échéances")),
+        groups = (("Général", ("À propos", "Affichage", "Documents déjà classés", "OCR automatique", "Verrouillage")), ("Classement", ("Classement automatique", "Un seul style", "Apprentissage", "Destinataires", "Échéances")),
                   ("Fichiers", ("Rangement des fichiers", "Nom des fichiers", "Dossier surveillé")), ("Sécurité", ("Points de restauration", "Configuration", "Archive autonome", "Réinitialiser")), ("Diagnostic", ("Diagnostic",)))
         try:                                                                                          # page épurée : les cartes sont rangées par onglets
             widgets = []
@@ -5836,6 +5840,7 @@ class MainWindow(QMainWindow):
         try:
             if str(self.settings.value("styles_comme_avant_155", "")) != "done":                     # 15.5 : retour aux styles connus d'avant (un style par émetteur / mise en page)
                 self.settings.setValue("one_style", "false"); self.settings.setValue("styles_comme_avant_155", "done")
+            core.AUTO_OCR = str(self.settings.value("auto_ocr", "true")).lower() == "true"
             ged15.configure(str(self.settings.value("one_style", "false")).lower() == "true")
         except Exception: log_exception("Reglages 15")
 

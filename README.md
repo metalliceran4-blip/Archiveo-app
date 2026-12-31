@@ -1,11 +1,17 @@
-# Archiveo 15.6
+# Archiveo 15.7
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.6.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_15.7.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 15.7 (31/12/2026) : OCR automatique quand le texte est mal reconnu
+- **Texte du PDF mal lu** (scan ancien, couche de texte illisible) : la page est relue par OCR ; si l'OCR n'est pas meilleur, le texte d'origine est conservé.
+- **Lecture faible** (qualité sous 55 %) : seconde lecture en haute définition (400 dpi), la meilleure des deux est gardée ; moins de documents tombent dans « à vérifier ».
+- Les pages bien lues ne sont pas relues. Le détail de l'import indique ce qui a été fait (« OCR automatique », « relue en haute définition 30 % -> 80 % »).
+- Réglage : Outils › Général › « OCR automatique à l'import » (activé par défaut ; à décocher pour aller plus vite).
 
 ## Version 15.6 (31/12/2026) : liste déroulante des types connus
 - Le champ **Type** (fenêtre de rangement à l'import, assistant et éditeur de style) est une liste déroulante : types déjà utilisés (les plus fréquents en tête), types des styles, types usuels, sans doublon. La saisie libre reste possible, avec complétion. Résultat : des types homogènes, donc des filtres fiables.

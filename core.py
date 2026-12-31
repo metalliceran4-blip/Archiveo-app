@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Archiveo 15.6 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
+"""Archiveo 15.7 - moteur : chemins, journal, base, OCR + vieux scans, reconnaissance de styles renforcee, conservation legale, mises a jour."""
 import re, os, io, sys, json, hashlib, sqlite3, shutil, platform, traceback, zipfile, subprocess, difflib, unicodedata, uuid, time
 import urllib.request, urllib.parse, statistics, functools
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 APP_NAME = "Archiveo"
-APP_VERSION = "15.6"
+APP_VERSION = "15.7"
 BUILD_DATE = "2026-12-13"
 OCR_LANG = "fra"
 KNOWN_THRESHOLD = 0.90     # >= : style reconnu automatiquement
@@ -725,23 +725,29 @@ def best_orientation(gray, base_score):
 FAST_BEAUTY = True          # lecture de la page nettoyée d'abord (une lecture IA de moins quand elle est bonne)
 
 
-def scan_page(page, mode=None):
+AUTO_OCR = True              # OCR automatique a l'import quand le texte est mal reconnu (texte du PDF illisible, lecture faible : seconde lecture en haute definition)
+AUTO_OCR_TEXT_Q = 0.45       # qualite du texte present dans le PDF en dessous de laquelle une page « suspecte » est relue par OCR
+AUTO_OCR_RETRY_Q = 0.55      # qualite d'OCR en dessous de laquelle la page est relue en haute definition
+AUTO_OCR_DPI = 400
+
+
+def scan_page(page, mode=None, dpi=300):
     """Lit une page scannee : brut -> nettoye -> noir et blanc, garde le meilleur. En mode 'embelli' (archivage), la
     version nettoyee est preferee. Retourne un dict avec text, score, method, pdf (PDF consultable)."""
     mode = mode or SCAN_MODE
-    gray = render_gray(page)
+    gray = render_gray(page, dpi)
     if is_blank(gray):
         return {"text": "", "pdf": None, "score": 1.0, "method": "page vide", "angle": 0.0, "rot": 0}
     beauty = ARCHIVE_ENHANCED and mode != "never" and np is not None
     pre = None
     if beauty and FAST_BEAUTY:
         img0, angle0 = enhance(gray, binarize=False)               # archivage embelli : on lit d'abord la page nettoyée ; si elle est bien lue, la lecture brute est inutile (une lecture IA en moins)
-        c0 = ocr_pack(img0, "nettoyé")
+        c0 = ocr_pack(img0, "nettoyé", dpi)
         c0.update(angle=angle0, rot=0)
         if c0["score"] >= GOOD_OCR:
             return finalize_pdf(_name_best(c0))
         pre = (img0, angle0, c0)
-    raw = ocr_pack(gray, "brut")
+    raw = ocr_pack(gray, "brut", dpi)
     raw.update(angle=0.0, rot=0)
     if mode == "never" or np is None or (mode == "auto" and raw["score"] >= GOOD_OCR and not beauty):
         return finalize_pdf(raw)
@@ -755,12 +761,12 @@ def scan_page(page, mode=None):
         img1, angle, c1 = pre                                      # déjà lue : pas de seconde lecture identique
     else:
         img1, angle = enhance(base, binarize=False)
-        c1 = ocr_pack(img1, "nettoyé")
+        c1 = ocr_pack(img1, "nettoyé", dpi)
         c1.update(angle=angle, rot=rot)
     cands.append(c1)
     if c1["score"] < GOOD_OCR:
         img2, _ = enhance(base, binarize=True, angle=angle)
-        c2 = ocr_pack(img2, "nettoyé + noir et blanc", bw=True)
+        c2 = ocr_pack(img2, "nettoyé + noir et blanc", dpi, bw=True)
         c2.update(angle=angle, rot=rot)
         cands.append(c2)
     best = max(cands, key=lambda c: c["score"] + (0.08 if beauty and c is not raw else 0.0))
@@ -794,15 +800,40 @@ def needs_ocr(page):
     return n >= 5 and _image_cover(page) >= 0.6 and text_quality(t) < 0.20
 
 
+def weak_text(page):
+    """Page dont le PDF contient du texte, mais mal reconnu (scanneur ancien, texte illisible) : assez de mots, qualite faible, et soit une grande image, soit des mots sans voyelles."""
+    t = page.get_text("text") or ""
+    if len(clean(t).split()) < 8:
+        return False
+    q = text_quality(t)
+    if q >= AUTO_OCR_TEXT_Q:
+        return False
+    toks = len(re.findall(r"[a-z]{2,}", fold(t)))
+    return _image_cover(page) >= 0.25 or (toks >= 8 and q < 0.25)
+
+
 def read_document(doc):
     texts, infos, scores, pdfs = [], [], [], []
     scanned = False
     for i, page in enumerate(doc):
-        if needs_ocr(page) and ocr_possible():
+        need = needs_ocr(page)
+        weak = (not need) and AUTO_OCR and weak_text(page)
+        if (need or weak) and ocr_possible():
             try:
-                t_page = time.time(); r = scan_page(page)
+                t_page = time.time(); r = scan_page(page); note = ""
+                if AUTO_OCR and r["score"] < AUTO_OCR_RETRY_Q and time.time() - t_page < 40:
+                    r2 = scan_page(page, mode="always", dpi=AUTO_OCR_DPI)          # texte mal reconnu : seconde lecture en haute definition, on garde la meilleure
+                    if r2["score"] > r["score"] + 0.02:
+                        note = f", relue en haute définition ({r['score']:.0%} -> {r2['score']:.0%})"; r = r2
+                if weak:
+                    emb = page.get_text("text") or ""
+                    if text_quality(r["text"]) < text_quality(emb) + 0.05:
+                        texts.append(emb); pdfs.append(None)
+                        infos.append(f"p.{i + 1} : texte du PDF mal lu, OCR automatique essayé mais pas meilleur : texte du PDF conservé")
+                        continue
+                    note = ", OCR automatique (texte du PDF mal lu)" + note
                 texts.append(r["text"]); pdfs.append(r["pdf"]); scores.append(r["score"]); scanned = True
-                infos.append(f"p.{i + 1} : {r['method']} (qualité {r['score']:.0%}, {time.time() - t_page:.1f} s)")
+                infos.append(f"p.{i + 1} : {r['method']}{note} (qualité {r['score']:.0%}, {time.time() - t_page:.1f} s)")
                 continue
             except Exception:
                 log_exception(f"OCR page {i + 1}")
@@ -841,7 +872,7 @@ def read_cache_dir():
 
 def read_cache_key(path):
     """Cle de cache d'une lecture : contenu du fichier + moteur, precision, mode et langue (un reglage change = nouvelle lecture)."""
-    sig = f"{AI_MODE}|{AI_PRECISION}|{SCAN_MODE}|{ARCHIVE_ENHANCED}|{OCR_LANG}|{FAST_BEAUTY}|1"
+    sig = f"{AI_MODE}|{AI_PRECISION}|{SCAN_MODE}|{ARCHIVE_ENHANCED}|{OCR_LANG}|{FAST_BEAUTY}|{AUTO_OCR}|2"
     return hashlib.sha256((sha256_file(path) + "|" + sig).encode()).hexdigest()[:40]
 
 

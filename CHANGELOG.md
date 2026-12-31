@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 15.7 (31/12/2026)
+- OCR automatique à l'import quand le texte est mal reconnu : (1) une page dont le PDF contient du texte illisible (mots sans voyelles, grande image avec texte de mauvaise qualité) est relue par OCR, et le texte d'origine est conservé si l'OCR n'est pas meilleur ; (2) une page lue avec une qualité inférieure à 55 % est relue en haute définition (400 dpi), la meilleure lecture est gardée. Les pages bien lues ne coûtent rien de plus. Les lectures sont indiquées dans le détail de l'import. Réglage : Outils › Général › « OCR automatique à l'import » (activé par défaut).
 ## 15.6 (31/12/2026)
 - Champ « Type » en liste déroulante : à l'import (fenêtre de rangement), dans l'assistant de style et dans l'éditeur de style, le type se choisit parmi les types déjà connus (les plus utilisés d'abord, puis ceux des styles, puis les types usuels, sans doublon) ou se tape librement avec complétion. Des types toujours identiques rendent les filtres plus fiables (plus de « Fiche de paie lau » à côté de « Fiche de paie »).
 ## 15.5 (30/12/2026)
