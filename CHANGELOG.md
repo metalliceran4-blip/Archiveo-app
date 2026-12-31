@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 16.2 (31/12/2026)
+- Tuile « Santé de l'archive » de l'accueil : elle explique le chiffre (« 1 mois manquant », « 2 documents à surveiller (conservation) »...) et son bouton « Voir le détail » ouvre directement le bon écran : mois manquants, sinon durées de conservation, sinon Contrôles. Les autres tuiles affichent aussi une ligne d'explication.
 ## 16.1 (31/12/2026)
 - **Nouvelle interface** (maquettes « Tri rapide », « Chronologie », « Palette ») avec **vos thèmes** : aucune couleur n'est imposée, tout suit le thème choisi.
 - **Accueil « Palette »** : un champ de recherche et de commandes (résultats au fil de la frappe), quatre tuiles (À valider, À vérifier, Importer, Santé), documents récents et suggestions. L'ancien accueil reste disponible sous « Tableau de bord ».

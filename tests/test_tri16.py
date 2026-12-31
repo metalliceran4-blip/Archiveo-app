@@ -54,7 +54,7 @@ class TestTri16(unittest.TestCase):
 
     def test_interface_branchee(self):
         m = (ROOT / "main.py").read_text(encoding="utf-8")
-        for s in ('btn("🏠  Accueil", 12)', 'btn("📊  Tableau de bord", 0, sub=True)', "self.page_home_safe()", "class TriRapideDialog(QDialog)", "self.goto(12); self.setup_palette()", 'self.tri_btn = QPushButton("⚡  Tri rapide")'):
+        for s in ('btn("🏠  Accueil", 12)', 'btn("📊  Tableau de bord", 0, sub=True)', "self.page_home_safe()", "class TriRapideDialog(QDialog)", "def home_health_open(self)", 'self.hm_sub["health"].setText(', "self.goto(12); self.setup_palette()", 'self.tri_btn = QPushButton("⚡  Tri rapide")'):
             self.assertIn(s, m)
         self.assertEqual(m.count("objectName(\"kpi\")") + m.count('label("0", "kpi")') >= 1, True)                # tuiles : couleurs du thème (objectName kpi), pas de couleur en dur
         i = m.index("def page_home(self)"); j = m.index("def fill_home", i)

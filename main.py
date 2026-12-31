@@ -6391,10 +6391,10 @@ class MainWindow(QMainWindow):
         self.hm_search = QLineEdit(); self.hm_search.setMinimumHeight(44); self.hm_search.setPlaceholderText("🔍  Rechercher un document ou taper une commande...    (Ctrl+K : fenêtre complète)"); g.addWidget(self.hm_search)
         self.hm_results = QListWidget(); self.hm_results.setVisible(False); self.hm_results.setMaximumHeight(250); g.addWidget(self.hm_results)
         self.hm_search.textChanged.connect(self.home_search); self.hm_search.returnPressed.connect(lambda: self.home_run(self.hm_results.currentItem() or (self.hm_results.item(0) if self.hm_results.count() else None))); self.hm_results.itemActivated.connect(self.home_run)
-        self.hm_tiles = {}; row = QHBoxLayout()
+        self.hm_tiles = {}; self.hm_sub = {}; row = QHBoxLayout()
         for key, title, btn_txt, fn in (("todo", "À valider", "Tri rapide  ⚡", self.tri_rapide_ui), ("review", "À vérifier", "Voir les scans", lambda: self.goto(1, "à vérifier")),
-                                        ("plus", "Importer", "Choisir des PDF...", lambda: self.goto(9)), ("health", "Santé de l'archive", "Contrôles", lambda: self.goto(10))):
-            c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(title, "muted")); n = label("0", "kpi"); self.hm_tiles[key] = n; v_.addWidget(n); b = QPushButton(btn_txt); b.clicked.connect(fn); v_.addWidget(b); row.addWidget(c_, 1)
+                                        ("plus", "Importer", "Choisir des PDF...", lambda: self.goto(9)), ("health", "Santé de l'archive", "Voir le détail", self.home_health_open)):
+            c_ = card(); v_ = QVBoxLayout(c_); v_.addWidget(label(title, "muted")); n = label("0", "kpi"); self.hm_tiles[key] = n; v_.addWidget(n); sub = label("", "muted"); sub.setWordWrap(True); self.hm_sub[key] = sub; v_.addWidget(sub); b = QPushButton(btn_txt); b.clicked.connect(fn); v_.addWidget(b); row.addWidget(c_, 1)
         g.addLayout(row); row2 = QHBoxLayout()
         cr_ = card(); vr = QVBoxLayout(cr_); vr.addWidget(label("Récents", "h2")); self.hm_recent = QListWidget(); self.hm_recent.setMinimumHeight(190); self.hm_recent.itemDoubleClicked.connect(lambda it: self.show_document(it.data(Qt.UserRole))); vr.addWidget(self.hm_recent); row2.addWidget(cr_, 3)
         cs_ = card(); vs = QVBoxLayout(cs_); vs.addWidget(label("Suggestions", "h2")); self.hm_sugg = QListWidget(); self.hm_sugg.setMinimumHeight(190); vs.addWidget(self.hm_sugg); row2.addWidget(cs_, 2)
@@ -6410,11 +6410,19 @@ class MainWindow(QMainWindow):
             s = self.db.stats(); self.hm_tiles["todo"].setText(str(s["pending"] + s["review"])); self.hm_tiles["review"].setText(str(s["review"])); self.hm_tiles["plus"].setText("+")
             try: gaps = len(self.db.find_gaps() or [])
             except Exception: gaps = 0
-            n = gaps + int(s.get("watch") or 0); self.hm_tiles["health"].setText("OK" if n == 0 else f"⚠ {n}")
+            watch = int(s.get("watch") or 0); n = gaps + watch; self._hm_gaps, self._hm_watch = gaps, watch; self.hm_tiles["health"].setText("OK" if n == 0 else f"⚠ {n}")
+            self.hm_sub["health"].setText(" · ".join(x for x in ((f"{gaps} mois manquant(s)" if gaps else ""), (f"{watch} document(s) à surveiller (conservation)" if watch else "")) if x) or "Aucun point d'attention")
+            self.hm_sub["todo"].setText(f"{s['pending']} en attente · {s['review']} scan(s) à vérifier"); self.hm_sub["review"].setText("Lecture faible ou doute sur une valeur"); self.hm_sub["plus"].setText("PDF, dossier, scanner, téléphone, e-mail")
             self.hm_recent.clear()
             for r in s["recent"]:
                 it = QListWidgetItem(f"📄  {r['title']}   -   {r['issuer'] or r['doc_type'] or ''}"); it.setData(Qt.UserRole, r["id"]); self.hm_recent.addItem(it)
         except Exception: log_exception("Accueil")
+
+    def home_health_open(self):
+        """Tuile « Santé » : ouvre le détail du premier point d'attention (mois manquants, sinon conservation, sinon Contrôles)."""
+        if getattr(self, "_hm_gaps", 0): self.show_gaps()
+        elif getattr(self, "_hm_watch", 0): self.goto(5)
+        else: self.goto(10)
 
     def home_search(self, text):
         self.hm_results.clear(); q = (text or "").strip(); self.hm_results.setVisible(bool(q))
