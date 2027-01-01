@@ -3381,6 +3381,59 @@ class TriRapideDialog(QDialog):
         super().done(code)
 
 
+class ReadableTables(QObject):
+    """Accessibilité pour tout le programme : les tables des fenêtres ne coupent plus le texte net (milieu élidé + retour à la ligne), les lignes s'adaptent au contenu et une info-bulle donne le texte complet."""
+
+    def eventFilter(self, obj, ev):
+        try:
+            if ev.type() == QEvent.Show and isinstance(obj, QTableWidget) and not obj.property("readable_done") and isinstance(obj.window(), QDialog):
+                obj.setProperty("readable_done", True); obj.setTextElideMode(Qt.ElideMiddle); obj.setWordWrap(True)
+                vh = obj.verticalHeader(); vh.setMinimumSectionSize(30); vh.setDefaultSectionSize(max(vh.defaultSectionSize(), 32))
+                if obj.rowCount() <= 300:
+                    for r in range(obj.rowCount()):
+                        for c in range(obj.columnCount()):
+                            it = obj.item(r, c)
+                            if it is not None and not it.toolTip() and len(it.text()) > 24: it.setToolTip(it.text())
+                    obj.resizeRowsToContents()
+        except Exception: pass
+        return False
+
+
+class PersonLinksDialog(QDialog):
+    """Noms liés : le nom de jeune fille et le nom actuel d'une même personne forment une seule série de fiches de paie (trous, contrôles). Les documents ne sont pas modifiés, sauf si vous cochez la fusion."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent); self.setWindowTitle("Noms liés (nom de jeune fille)"); fit_screen(self, 780, 600); self.db = db
+        lay = QVBoxLayout(self)
+        intro = label("Liez les deux noms d'une même personne (par exemple après un mariage) : ses fiches de paie sont alors contrôlées comme une seule série, même si l'employeur a changé le nom sur les bulletins. Vos documents ne sont pas modifiés.", "muted"); intro.setWordWrap(True); lay.addWidget(intro)
+        names = [f"{s['value']}" for s in db.client_stats() if s["payslips"]] or [s["value"] for s in db.client_stats()]
+        form = make_form(); self.a = QComboBox(); self.a.setEditable(True); self.a.addItems(names); self.a.setCurrentIndex(-1); self.b = QComboBox(); self.b.setEditable(True); self.b.addItems(names); self.b.setCurrentIndex(-1)
+        form.addRow("Ancien nom (nom de jeune fille)", self.a); form.addRow("Nom actuel", self.b); lay.addLayout(form)
+        self.merge = QCheckBox("Aussi renommer ses anciens documents en « nom actuel » et les ranger dans le même dossier (fusion des destinataires, copie de sécurité faite avant)"); lay.addWidget(self.merge)
+        self.err = label("", "warn"); self.err.setWordWrap(True); lay.addWidget(self.err)
+        bl = QPushButton("🔗  Lier ces deux noms"); bl.clicked.connect(self.link); lay.addWidget(bl)
+        lay.addWidget(label("Noms déjà liés", "h2")); self.lst = QListWidget(); lay.addWidget(self.lst, 1)
+        r = QHBoxLayout(); bd = QPushButton("Supprimer le lien sélectionné"); bd.setObjectName("secondary"); bd.clicked.connect(self.unlink); bc = QPushButton("Fermer"); bc.clicked.connect(self.accept); r.addWidget(bd); r.addStretch(); r.addWidget(bc); lay.addLayout(r); self.load()
+
+    def load(self):
+        self.lst.clear()
+        for g in self.db.person_links(): self.lst.addItem(QListWidgetItem("  =  ".join(g["names"]) + f"     (affiché : {g['label']})"))
+        if not self.lst.count(): self.lst.addItem("Aucun nom lié pour l'instant.")
+
+    def link(self):
+        a, b = self.a.currentText().strip(), self.b.currentText().strip(); self.err.setText("")
+        try:
+            self.db.person_links_add([a, b], label=b)
+            if self.merge.isChecked(): self.db.rename_client([a], b, remember=True)
+        except ValueError as e: self.err.setText(str(e)); return
+        except Exception as e: log_exception("Noms liés"); self.err.setText(f"Impossible : {e}"); return
+        self.a.setCurrentIndex(-1); self.b.setCurrentIndex(-1); self.load()
+
+    def unlink(self):
+        r = self.lst.currentRow()
+        if r >= 0 and self.db.person_links(): self.db.person_links_remove(r); self.load()
+
+
 class _PalEdit(QLineEdit):
     def __init__(self, lst):
         super().__init__(); self.lst = lst
@@ -3544,7 +3597,7 @@ class MainWindow(QMainWindow):
         right.addWidget(self.stack, 1)
         self.progress = QProgressBar(); self.progress.setVisible(False); right.addWidget(self.progress)
         w = QWidget(); w.setLayout(right); h.addWidget(w, 1)
-        self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(12); self.setup_palette()
+        self.apply_theme(self.settings.value("theme", "Turquoise")); self.goto(12); self.setup_palette(); self._readable = ReadableTables(self); QApplication.instance().installEventFilter(self._readable)
         if core.fitz is None: QMessageBox.critical(self, APP_NAME, f"PyMuPDF n'a pas pu être chargé : l'import PDF est désactivé.\nVoir {LOG_FILE}")
         elif not core.OCR_READY and not core.ai_installed(): QTimer.singleShot(600, self.offer_ocr)
         QTimer.singleShot(800, self.startup_data_checks); QTimer.singleShot(1500, self.post_update_notice); QTimer.singleShot(4200, self.offer_year_layout); QTimer.singleShot(7000, self.offer_learn_positions); QTimer.singleShot(9500, self.offer_rename_library); QTimer.singleShot(2500, self.auto_check_update); QTimer.singleShot(4500, self.auto_backup_check); QTimer.singleShot(12000, self.integrity_startup); QTimer.singleShot(2500, self.show_restore_result); QTimer.singleShot(7000, self.alerts_check); QTimer.singleShot(9500, self.retention_fix_prompt); QTimer.singleShot(6500, self.offer_one_style)
@@ -6301,7 +6354,7 @@ class MainWindow(QMainWindow):
         groups = (("Documents", (("🔎", "À vérifier", "Documents lus avec un doute (scan faible, valeur incohérente).", "Voir les documents", lambda: self.goto(1, "à vérifier")),
                                   ("✔", "Classés automatiquement", "Documents classés sans fenêtre : confirmez-les ou rouvrez-les.", "Contrôler...", self.open_auto_review),
                                   ("⚖", "Durées de conservation", "Dates de fin de conservation et règles applicables.", "Ouvrir...", lambda: self.goto(5)))),
-                  ("Séries et fiches de paie", (("📋", "Fiches de paie", "Dates, mois manquants et doublons des bulletins.", "Contrôler...", self.payslip_audit_ui),
+                  ("Séries et fiches de paie", (("🔗", "Noms liés", "Nom de jeune fille et nom actuel : une seule série de fiches de paie.", "Lier...", self.person_links_ui), ("📋", "Fiches de paie", "Dates, mois manquants et doublons des bulletins.", "Contrôler...", self.payslip_audit_ui),
                                                  ("📊", "Tableau annuel", "Année par année : net de chaque mois, total, moyenne.", "Ouvrir...", self.payslip_table_ui),
                                                  ("🕳", "Mois manquants", "Trous au milieu des séries (fiches de paie, factures mensuelles).", "Voir les trous...", self.show_gaps),
                                                  ("📈", "Synthèse mensuelle", "Totaux par type, émetteur, client et année ; export comptable.", "Ouvrir...", self.show_summary))),
@@ -6456,6 +6509,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{len(ids)} document(s) validé(s) en tri rapide.", 8000)
         self.refresh()
 
+    def person_links_ui(self):
+        """Noms liés (nom de jeune fille / nom actuel) : une seule série de fiches de paie pour les contrôles."""
+        try: self.release_previews(); PersonLinksDialog(self, self.db).exec(); self.refresh()
+        except Exception: log_exception("Noms liés")
+
     def setup_palette(self):
         try:
             sc_ = QShortcut(QKeySequence("Ctrl+K"), self); sc_.activated.connect(self.open_palette); self._pal_sc = sc_
@@ -6467,7 +6525,7 @@ class MainWindow(QMainWindow):
                 ("Documents à vérifier", "scans douteux", lambda: self.goto(1, "à vérifier")), ("Styles connus", "page modèles émetteurs", lambda: self.goto(2)), ("Chronologie", "page grille mois manquants", lambda: self.goto(11)),
                 ("Importer", "page ajouter", lambda: self.goto(9)), ("Contrôles", "page vérifier corriger", lambda: self.goto(10)), ("Conservation", "durées légales", lambda: self.goto(5)), ("Réglages", "page paramètres outils", lambda: self.goto(7)),
                 ("Importer des PDF...", "ajouter fichiers", self.import_files), ("Importer un dossier...", "ajouter répertoire", self.import_folder), ("Découper et retoucher...", "importer pdf plusieurs documents", self.import_split_retouch),
-                ("Scanner un document...", "numériser imprimante", self.scan_device), ("Mois manquants", "trous séries fiches de paie", self.show_gaps), ("Contrôler les fiches de paie", "bulletins salaire", self.payslip_audit_ui),
+                ("Scanner un document...", "numériser imprimante", self.scan_device), ("Mois manquants", "trous séries fiches de paie", self.show_gaps), ("Lier deux noms (nom de jeune fille)", "noms liés mariage fiches de paie personne", self.person_links_ui), ("Contrôler les fiches de paie", "bulletins salaire", self.payslip_audit_ui),
                 ("Tableau annuel des fiches de paie", "net total moyenne", self.payslip_table_ui), ("Relire et comparer", "ocr correction", self.reread_compare_ui), ("Fiabilité des styles", "lectures justes", self.reliability_ui),
                 ("Intégrité de l'archive", "sha256 fichiers présents", self.open_integrity), ("Points de restauration", "revenir sauvegarde", self.restore_points_ui), ("Mises à jour", "version", self.open_updates), ("Réinitialiser Archiveo...", "remettre à zéro", self.reset_all_ui)]
         acts += [(f"Thème : {n}", "couleurs apparence", (lambda n=n: self.theme_box.setCurrentText(n))) for n in THEMES]

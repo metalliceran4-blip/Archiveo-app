@@ -95,17 +95,38 @@ class AutoReviewDialog(QDialog):
 
 
 # ---------------------------------------------------------------- trous dans les series
+_MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+
+
+def human_month(iso):
+    """« 2024-07 » -> « juillet 2024 »."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})", str(iso or ""))
+    return f"{_MOIS[int(m.group(2)) - 1]} {m.group(1)}" if m and 1 <= int(m.group(2)) <= 12 else str(iso or "")
+
+
 class GapsDialog(QDialog):
+    """Trous dans les series : une ligne par serie (emetteur, personne, type), mois ecrits en toutes lettres, texte grand et jamais coupe. Les noms lies (nom de jeune fille) forment une seule serie."""
+
     def __init__(self, parent, gaps):
-        super().__init__(parent); self.setWindowTitle("Trous dans mes séries de documents"); fit(self, 960, 560)
+        super().__init__(parent); self.setWindowTitle("Trous dans mes séries de documents"); fit(self, 1180, 680, 760, 460); self.setStyleSheet("QTableWidget { font-size:15px; } QHeaderView::section { font-size:14px; }")
         lay = QVBoxLayout(self)
-        lay.addWidget(label("Mois absents AU MILIEU d'une série régulière (fiches de paie, factures mensuelles...). Les documents manquants à la fin d'une série sont signalés par les alertes du tableau de bord.", "muted"))
-        t = table(["Série", "Période couverte", "Documents", "Mois manquants"], [330, 170, 90, 300]); lay.addWidget(t, 1)
+        intro = label("Un « trou » est un mois sans document AU MILIEU d'une série régulière (fiches de paie, factures mensuelles...). Les fiches de paie d'une même personne sont regroupées même si son nom a changé : utilisez « Lier deux noms » pour le nom de jeune fille.", "muted"); intro.setWordWrap(True); lay.addWidget(intro)
+        total = sum(len(g["missing"]) for g in gaps)
+        lay.addWidget(label(f"✔ Aucun trou détecté." if not gaps else f"{len(gaps)} série(s) avec des trous, {total} mois manquant(s) au total.", "step"))
+        t = table(["Émetteur et personne", "Période couverte", "Documents", "Mois manquants"], [420, 230, 110, 330]); t.setWordWrap(True); t.setTextElideMode(Qt.ElideNone)
+        t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); t.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch); lay.addWidget(t, 1)
         for g in gaps:
-            who = f"{g['issuer']} · {g['doc_type']}" + (f" · {g['client']}" if g.get("client") else "")
-            add_row(t, [who, f"{g['first']} → {g['last']}", g["n"], ", ".join(g["missing"])])
-        if not gaps: lay.addWidget(label("✔ Aucun trou détecté.", "step"))
-        b = QPushButton("Fermer"); b.setObjectName("secondary"); b.clicked.connect(self.accept); lay.addWidget(b)
+            who = f"{g['issuer']}\n{g['doc_type']}" + (f" - {g['client']}" if g.get("client") else "")
+            miss = ", ".join(human_month(x) for x in g["missing"])
+            i = add_row(t, [who, f"{human_month(g['first'])}\nà {human_month(g['last'])}", g["n"], miss])
+            for j in range(4): t.item(i, j).setToolTip(f"{who}\nManquant : {miss}")
+        t.resizeRowsToContents()
+        r = QHBoxLayout(); p = parent
+        b1 = QPushButton("🗓  Voir la chronologie"); b1.setObjectName("secondary"); b1.clicked.connect(lambda: (self.accept(), p.goto(11)) if hasattr(p, "goto") else self.accept())
+        b2 = QPushButton("🔗  Lier deux noms (nom de jeune fille)..."); b2.setObjectName("secondary"); b2.clicked.connect(lambda: (self.accept(), p.person_links_ui()) if hasattr(p, "person_links_ui") else None)
+        b3 = QPushButton("Fermer"); b3.clicked.connect(self.accept)
+        for b in (b1, b2): r.addWidget(b)
+        r.addStretch(); r.addWidget(b3); lay.addLayout(r)
 
 
 # ---------------------------------------------------------------- styles : historique et fiabilite

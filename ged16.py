@@ -3,7 +3,10 @@
 import re
 from collections import Counter
 
-from core import fold
+import json
+
+import core
+from core import fold, clean, person_key, _ext
 
 MONTHS = ["Jan", "Fév", "Mar", "Avr", "Mai", "Juin", "Juil", "Août", "Sep", "Oct", "Nov", "Déc"]
 
@@ -130,3 +133,55 @@ def tri_apply(db, doc_id, vals):
     except Exception:
         pass
     return kw
+
+
+# ================================================================== NOMS LIES (nom de jeune fille / nom actuel) : une seule serie de fiches de paie, documents non modifies
+@_ext
+def person_links(self):
+    """[{'label': nom retenu, 'names': [noms lies]}]"""
+    try:
+        data = json.loads(self.meta_get("person_links", "[]") or "[]")
+    except ValueError:
+        return []
+    return [d for d in data if isinstance(d, dict) and d.get("names")]
+
+
+def _save_links(db, links):
+    db.meta_set("person_links", json.dumps(links, ensure_ascii=False))
+
+
+@_ext
+def person_links_add(self, names, label=None):
+    """Lie plusieurs noms d'une meme personne (ex. nom de jeune fille et nom actuel). `label` = nom retenu pour l'affichage (par defaut le dernier). Les groupes qui partagent un nom sont fusionnes."""
+    names = [clean(n) for n in names if clean(n)]
+    keys = {person_key(n) for n in names}
+    if len(keys) < 2:
+        raise ValueError("Choisissez deux noms différents.")
+    label = clean(label) if label else names[-1]
+    links = self.person_links(); merged = {"label": label, "names": list(dict.fromkeys(names))}
+    rest = []
+    for g in links:
+        gk = {person_key(n) for n in g["names"]}
+        if gk & keys:
+            merged["names"] += [n for n in g["names"] if n not in merged["names"]]
+        else:
+            rest.append(g)
+    _save_links(self, rest + [merged]); self.log_action("noms liés", None, " = ".join(merged["names"]))
+    return merged
+
+
+@_ext
+def person_links_remove(self, index):
+    links = self.person_links()
+    if 0 <= index < len(links):
+        gone = links.pop(index); _save_links(self, links); self.log_action("noms déliés", None, " = ".join(gone["names"]))
+
+
+@_ext
+def person_group(self, name):
+    """(cle, libelle) d'une personne : les noms lies partagent la meme cle et le meme libelle."""
+    k = person_key(name or "")
+    for g in self.person_links():
+        if k and k in {person_key(n) for n in g["names"]}:
+            return person_key(g["label"]) or k, g["label"]
+    return k, clean(name or "")

@@ -49,6 +49,8 @@ class TestInterfaceReelle(unittest.TestCase):
         self.db.conn.execute("INSERT INTO documents(title,doc_type,status,sha256,stored_path) VALUES (?,?,?,?,?)", ("Tri test", "Facture", "en attente", "tri1", "")); self.db.conn.commit()
         q = __import__("ged16").tri_queue(self.db); self.assertTrue(q)
         d = self.main.TriRapideDialog(w, self.db, q); d.show_row(0); self.assertEqual(d.lst.count(), len(q)); d.f_date.setText("01/02/2026"); d.validate(); self.assertTrue(d.done_ids); d.done(0)
+        self.db.person_links_add(["Ancien Nom", "Nouveau Nom"], label="Nouveau Nom")
+        self.main.PersonLinksDialog(w, self.db).load(); self.ui14.GapsDialog(w, [{"issuer": "Centre Hospitalier", "doc_type": "Fiche de paie", "client": "Nouveau Nom", "n": 12, "first": "2012-06", "last": "2013-06", "missing": ["2012-12"]}])
         w.close()
 
     def test_fenetres_v14(self):

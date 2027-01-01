@@ -1,11 +1,16 @@
-# Archiveo 16.2
+# Archiveo 16.3
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_16.2.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_16.3.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 16.3 (01/01/2027) : vue des trous accessible, noms liés
+- **Trous dans mes séries** : grand texte, mois en toutes lettres, rien de coupé ; boutons « Voir la chronologie » et « Lier deux noms ».
+- **Noms liés** : Contrôles › « 🔗 Noms liés » (ou Ctrl+K « lier deux noms »). Choisissez l'ancien nom (nom de jeune fille) et le nom actuel : leurs fiches de paie forment une seule série (trous, contrôle des fiches de paie). Les documents restent intacts ; cochez la fusion seulement si vous voulez aussi les renommer et les ranger dans un seul dossier (copie de sécurité faite avant).
+- **Toutes les tables des fenêtres** sont lisibles : texte jamais coupé net, lignes adaptées, info-bulle avec le texte complet.
 
 ## Version 16.1 (31/12/2026) : la nouvelle interface, avec vos thèmes
 - **🏠 Accueil** : recherche / commandes, tuiles À valider · À vérifier · Importer · Santé, récents, suggestions. L'ancien accueil est dans **📊 Tableau de bord**.

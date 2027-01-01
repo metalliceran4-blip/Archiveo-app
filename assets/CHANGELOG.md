@@ -1,5 +1,10 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 16.3 (01/01/2027)
+- **Vue « Trous dans mes séries » accessible** : texte plus grand, une ligne par série (émetteur, personne, type) sans texte coupé, mois écrits en toutes lettres (« juillet 2024 »), résumé (« 2 séries, 2 mois manquants »), boutons « Voir la chronologie » et « Lier deux noms ».
+- **Lisibilité pour tout le programme** : les tables de toutes les fenêtres ne coupent plus le texte net (le milieu est élidé, retour à la ligne, lignes qui s'adaptent) et une info-bulle donne le texte complet.
+- **Noms liés (nom de jeune fille / nom actuel)** : Contrôles › Noms liés, palette Ctrl+K ou bouton de la vue des trous. Les fiches de paie des deux noms forment une seule série pour la détection des trous et le contrôle des fiches de paie ; vos documents ne sont pas modifiés (case facultative pour aussi les renommer et les ranger dans le même dossier).
+- Les séries de fiches de paie ne dépendent plus du nom contenu dans le type (« Fiche de paie Laurent », « Fiche de paie ») : le type est normalisé, la personne vient du destinataire, sinon du nom du type.
 ## 16.2 (31/12/2026)
 - Tuile « Santé de l'archive » de l'accueil : elle explique le chiffre (« 1 mois manquant », « 2 documents à surveiller (conservation) »...) et son bouton « Voir le détail » ouvre directement le bon écran : mois manquants, sinon durées de conservation, sinon Contrôles. Les autres tuiles affichent aussi une ligne d'explication.
 ## 16.1 (31/12/2026)

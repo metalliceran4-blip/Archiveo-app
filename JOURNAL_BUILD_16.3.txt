@@ -1,4 +1,4 @@
-Journal de build 16.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
+Journal de build 16.3 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 [OK] Syntaxe Python (core.py, main.py, outils/*.py), aucun nom indefini, aucun avertissement d'echappement ; .bat ASCII/CRLF ; installer.iss UTF-8 BOM
 [OK] Atelier scan - pipeline NumPy/Pillow sur page synthetique 2480x3508 (fond jauni, bruit, bords noirs, inclinaison 3 deg) : modes gris / noir et blanc / seuil / couleur / recadrage auto, ~0,7 a 1,8 s par page ; apercu 1500 px en 0,14 s
 [OK] Moteur IA : chargement, extraction des lignes et boites, conversion en texte invisible (avec un RapidOCR factice) ; PDF consultable (JPEG ou PNG 1 bit + texte) construit avec un PyMuPDF factice
@@ -305,3 +305,7 @@ Journal de build 16.2 (inclut 9.0 a 9.3) - 2026-12-12 16:25
 === 16.2 ===
 [OK] tuile Sante expliquee, bouton Voir le detail ; tests de structure
 [NON EXECUTE] affichage avec le vrai Qt
+
+=== 16.3 ===
+[OK] noms lies : series regroupees avant/apres lien, controle des fiches de paie, type normalise, nom du type si client absent, documents inchanges ; structure
+[NON EXECUTE] vue des trous, dialogue Noms lies, lisibilite des tables avec le vrai Qt -> tester_interface.bat

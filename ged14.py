@@ -319,6 +319,23 @@ def _mlabel(i):
     return f"{i // 12}-{i % 12 + 1:02d}"
 
 
+def _payslip_suffix(dt):
+    """« Fiche de paie Sonia Laurent » -> « Sonia Laurent » (certains types contiennent le nom de la personne)."""
+    return re.sub(r"(?i)^\s*(fiche|bulletin)s?\s+de\s+(paie|paye|salaire)s?\s*[-·:]?\s*", "", dt or "").strip()
+
+
+def _pgroup(db, raw, dt):
+    """(cle, libelle) de la personne d'une fiche de paie : client saisi, sinon nom contenu dans le type ; les noms lies (nom de jeune fille / nom actuel) donnent la meme cle."""
+    name = (raw or "").strip() or _payslip_suffix(dt)
+    f = getattr(db, "person_group", None)
+    if f:
+        try:
+            return f(name)
+        except Exception:
+            pass
+    return fold(name), name
+
+
 @_ext
 def find_gaps(self, min_docs=4, doc_types=None):
     """Mois manquants AU MILIEU d'une serie reguliere (fiches de paie : toujours ; autres documents : serie mensuelle reguliere). [{'issuer','doc_type','client','n','first','last','missing'}]."""
@@ -337,13 +354,15 @@ def find_gaps(self, min_docs=4, doc_types=None):
             continue
         if not 1 <= int(mo) <= 12:
             continue
-        cl = ""
+        cl, lab = "", ""
         if is_payslip(dt):
             try:
-                cl = fold(json.loads(r["fields_json"] or "{}").get("client") or "")
+                raw = json.loads(r["fields_json"] or "{}").get("client") or ""
             except ValueError:
-                cl = ""
-        groups.setdefault((fold(r["issuer"]), dt, cl), {"issuer": r["issuer"], "months": set()})["months"].add(_midx(y, mo))
+                raw = ""
+            cl, lab = _pgroup(self, raw, dt)
+            dt = "Fiche de paie"                                  # « Fiche de paie Laurent » et « Fiche de paie » forment une seule serie
+        groups.setdefault((fold(r["issuer"]), dt, cl), {"issuer": r["issuer"], "months": set(), "client": lab})["months"].add(_midx(y, mo))
     out = []
     for (fi, dt, cl), g in groups.items():
         ms = sorted(g["months"])
@@ -359,7 +378,7 @@ def find_gaps(self, min_docs=4, doc_types=None):
                 continue
         elif len(miss) > 0.6 * span:
             continue
-        out.append({"issuer": g["issuer"], "doc_type": dt, "client": cl, "n": len(ms), "first": _mlabel(ms[0]), "last": _mlabel(ms[-1]), "missing": [_mlabel(i) for i in miss]})
+        out.append({"issuer": g["issuer"], "doc_type": dt, "client": g.get("client") or cl, "n": len(ms), "first": _mlabel(ms[0]), "last": _mlabel(ms[-1]), "missing": [_mlabel(i) for i in miss]})
     return sorted(out, key=lambda x: (-len(x["missing"]), x["issuer"]))
 
 
@@ -985,7 +1004,7 @@ def payslip_audit(self):
             key_month = per
         elif d != month_end(d.year, d.month):
             out["fixes"].append(dict(item, new=month_end(d.year, d.month).isoformat(), reason="la date n'est pas le dernier jour du mois", safe=True))
-        months.setdefault((fold(r["issuer"]), fold(cl)), {}).setdefault(key_month, []).append(dict(item, client=cl, amount=r["amount"]))
+        pk_, pl_ = _pgroup(self, cl, r["doc_type"]); months.setdefault((fold(r["issuer"]), pk_), {}).setdefault(key_month, []).append(dict(item, client=pl_, amount=r["amount"]))
     for (fi, fc), per_month in months.items():
         for (y, mo), docs in per_month.items():
             if len(docs) > 1:

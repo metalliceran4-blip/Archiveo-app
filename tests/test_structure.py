@@ -44,7 +44,7 @@ class TestStructure(unittest.TestCase):
     def test_methodes_de_la_base_utilisees_par_main_existent(self):
         """self.db.xxx(...) appele par main.py : methode de core.Database ou greffee (ged14, ged15)."""
         defs = set()
-        for f in ("core.py", "ged14.py", "ged15.py"):
+        for f in ("core.py", "ged14.py", "ged15.py", "ged16.py"):
             txt = (SRC.parent / f).read_text(encoding="utf-8")
             defs |= set(re.findall(r"^\s*def (\w+)\(", txt, re.M)) | set(re.findall(r"\bDatabase\.(\w+)", txt))      # methodes definies ou greffees (Database.x = ...)
         used = set(re.findall(r"\bself\.db\.([A-Za-z_]\w*)\(", SRC.read_text(encoding="utf-8")))
