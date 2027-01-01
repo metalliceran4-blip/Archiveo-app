@@ -1,11 +1,14 @@
-# Archiveo 16.3
+# Archiveo 16.4
 
 GED personnelle locale : **atelier de retouche des vieux scans**, **OCR par IA** (RapidOCR) + Tesseract, aperçu permanent, **sauvegarde / restauration**, reconnaissance de styles exigeante (90 %), durées de conservation légales, mises à jour intégrées, installateur Windows.
 
 ## Obtenir le logiciel
-**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_16.3.exe`.
+**A. Installateur (recommandé)** : `creer_installateur.bat` -> `installateur\Archiveo_Setup_16.4.exe`.
 **B. Dossier portable** : `build_exe.bat` -> `Archiveo_Application\Archiveo.exe`.
 Prérequis : Python 3.12 ou 3.13 (« Add python.exe to PATH ») et Internet (dépendances, modèles OCR). Taille finale : environ 350 à 450 Mo (IA + OpenCV + Qt).
+
+## Version 16.4 (01/01/2027) : correction de la vue des trous
+- Correction du plantage à l'ouverture de « Trous dans mes séries » (import manquant) ; nouveau test de contrôle des imports sur tout le programme.
 
 ## Version 16.3 (01/01/2027) : vue des trous accessible, noms liés
 - **Trous dans mes séries** : grand texte, mois en toutes lettres, rien de coupé ; boutons « Voir la chronologie » et « Lier deux noms ».

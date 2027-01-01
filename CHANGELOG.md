@@ -1,5 +1,7 @@
 # Journal des versions
 Numérotation : la version précédemment nommée 2.6.0 est désormais la 8.7 ; les versions suivantes continuent à partir de 8.7.
+## 16.4 (01/01/2027)
+- **Correction** : la vue « Trous dans mes séries » (16.3) plantait à l'ouverture (« name 're' is not defined » dans ui14.py, vu dans Archiveo.log). L'import manquant est ajouté et un test vérifie désormais, pour chaque fichier du programme, que les modules utilisés (re, json, os, time...) sont bien importés.
 ## 16.3 (01/01/2027)
 - **Vue « Trous dans mes séries » accessible** : texte plus grand, une ligne par série (émetteur, personne, type) sans texte coupé, mois écrits en toutes lettres (« juillet 2024 »), résumé (« 2 séries, 2 mois manquants »), boutons « Voir la chronologie » et « Lier deux noms ».
 - **Lisibilité pour tout le programme** : les tables de toutes les fenêtres ne coupent plus le texte net (le milieu est élidé, retour à la ligne, lignes qui s'adaptent) et une info-bulle donne le texte complet.

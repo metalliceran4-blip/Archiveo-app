@@ -51,5 +51,22 @@ class TestStructure(unittest.TestCase):
         self.assertEqual(sorted(u for u in used if u not in defs), [])
 
 
+class TestImports(unittest.TestCase):
+    def test_modules_utilises_sont_importes(self):
+        """Une erreur « name 're' is not defined » (16.3, vue des trous) ne doit plus pouvoir arriver : chaque module standard utilise dans un fichier y est importe."""
+        std = ("re", "json", "os", "sys", "time", "shutil", "csv", "hashlib", "sqlite3", "subprocess", "datetime", "threading", "traceback", "zipfile", "uuid", "calendar", "tempfile")
+        for f in sorted(SRC.parent.glob("*.py")):
+            src = f.read_text(encoding="utf-8"); tree = ast.parse(src)
+            imported = set(); defined = set()
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Import): imported |= {a.asname or a.name.split(".")[0] for a in n.names}
+                elif isinstance(n, ast.ImportFrom): imported |= {a.asname or a.name for a in n.names}
+                elif isinstance(n, (ast.FunctionDef, ast.ClassDef)): defined.add(n.name)
+                elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store): defined.add(n.id)
+                elif isinstance(n, ast.arg): defined.add(n.arg)
+            used = {n.value.id for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in std}
+            self.assertEqual(sorted(x for x in used if x not in imported and x not in defined), [], f.name)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 """Archiveo 14 - fenetres ajoutees (hors de main.py) : documents classes automatiquement a controler, trous dans les series, historique et fiabilite des styles,
 synthese mensuelle, controle d'integrite, validation en tableau. Les fonctions utilitaires de main.py (apercu PDF, ouverture de fichiers) sont passees en parametre."""
 import csv
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
